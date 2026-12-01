@@ -279,6 +279,29 @@ async function fireReminder(r) {
 // ===== 파티 =====
 const PARTY_NOTIFY_BEFORE = 10 * 60 * 1000; // 10분 전 알림
 
+// ───────── PARTY_FORUM: .env PARTY_FORUM(포럼 채널 ID)이 있으면 모집글을 포럼 포스트로 올림 ─────────
+//   봇이 만든 포스트: 첫 글이 모집 카드(✅/❌). 사람이 직접 만든 포스트: 봇이 제목·본문을 읽고 포스트 안에 모집 카드를 닮
+//   태그(있으면): 모집중 → 마감/취소 로 자동 변경, 끝나면 포스트 보관(archive). 봇에 '스레드 관리' 권한 필요
+const PARTY_FORUM = () => (process.env.PARTY_FORUM || '').trim();
+const TAG_RE = { open: /모집\s*중|募集中/, closed: /마감|완료|終了|締切/, cancel: /취소|キャンセル|中止/ };
+const forumTag = (forum, re) => forum?.availableTags?.find((t) => re.test(t.name))?.id || null;
+async function partyForum() {
+  const id = PARTY_FORUM(); if (!id) return null;
+  const f = await client.channels.fetch(id).catch(() => null);
+  return typeof f?.threads?.create === 'function' && Array.isArray(f.availableTags) ? f : null;
+}
+async function partyThreadState(p, kind) {   // kind: open | closed | cancel
+  if (!p?.forum) return;
+  try {
+    const th = await client.channels.fetch(p.channelId).catch(() => null);
+    if (!th?.isThread?.()) return;
+    const all = Object.values(TAG_RE).map((re) => forumTag(th.parent, re)).filter(Boolean);
+    const tag = forumTag(th.parent, TAG_RE[kind]) || (kind === 'cancel' ? forumTag(th.parent, TAG_RE.closed) : null);
+    if (tag) await th.setAppliedTags([...(th.appliedTags || []).filter((t) => !all.includes(t)), tag].slice(0, 5)).catch((e) => console.error('[party] 태그 실패', e.message));
+    if (kind !== 'open') await th.setArchived(true).catch(() => {});
+  } catch (e) { console.error('[party] 포럼 상태 실패', e.message); }
+}
+
 const PARTY_DAY_NOTICE_HOUR = 10;   // PARTY_RANGE: 시간 미정 모집은 첫날 아침 10시(JST)에 알림
 const dayStartOf = (ts) => Math.floor((ts + JST_OFFSET) / 86400e3) * 86400e3 - JST_OFFSET;
 const partySchedVer = new Map();   // PARTY_EDIT: 다시 예약하면 예전 타이머는 무시
@@ -298,6 +321,7 @@ async function endParty(id) {
   if (!p || Date.now() < p.until - 1000) return;
   p.closed = true; await updatePartyPost(p);   // PARTY_CLOSED: 끝난 모집글에 '모집 마감' 표시
   db.parties = db.parties.filter((x) => x.id !== id); saveDb();
+  partyThreadState(p, 'closed');   // PARTY_FORUM
 }
 
 async function fireParty(partyId) {
@@ -313,7 +337,7 @@ async function fireParty(partyId) {
     if (p.noTime) await ch.send(`🎮 ${who} 오늘 **${title}** 하는 날! / 今日は**${title}**の日！`);
     else await ch.send(`🎮 ${who} **${title}** 10분 전이에요! / 10分前です！`);
   } catch (e) { console.error("파티 알림 실패:", e.message); }
-  if (!keep) { p.closed = true; await updatePartyPost(p); db.parties = db.parties.filter((x) => x.id !== partyId); saveDb(); }
+  if (!keep) { p.closed = true; await updatePartyPost(p); db.parties = db.parties.filter((x) => x.id !== partyId); saveDb(); partyThreadState(p, 'closed'); }
 }
 
 function partyLines(p, names) {
@@ -338,6 +362,7 @@ function partyLines(p, names) {
 async function updatePartyPost(p) {
   try {
     const ch = await client.channels.fetch(p.channelId);
+    if (ch.isThread?.() && ch.archived) await ch.setArchived(false).catch(() => {});   // PARTY_FORUM: 보관된 포스트는 고치기 전에 꺼냄
     const post = await ch.messages.fetch(p.id);
     const names = [];
     for (const id of p.members) {
@@ -431,13 +456,30 @@ async function handleCommand(message) {
       const m = await message.guild.members.fetch(id).catch(() => null);
       preNames.push(m?.displayName || "?");
     }
-    const post = await message.channel.send({ content: `@everyone\n` + partyLines(p, preNames), allowedMentions: { parse: ["everyone"] } });
+    const card = { content: `@everyone\n` + partyLines(p, preNames), allowedMentions: { parse: ["everyone"] } };
+    const forum = !message._partyThread && await partyForum();
+    let post;
+    if (forum) {   // PARTY_FORUM: 봇이 포럼에 새 포스트를 만들고, 첫 글이 모집 카드
+      const name = (String(title).split("\u3164").join(" ") + (at ? ` · ${fmtPartyWhen(p)}` : "")).slice(0, 100);
+      const tag = forumTag(forum, TAG_RE.open);
+      const th = await forum.threads.create({ name, message: card, ...(tag ? { appliedTags: [tag] } : {}) });
+      post = await th.fetchStarterMessage();
+      p.channelId = th.id; p.forum = true;
+    } else {
+      post = await message.channel.send(card);
+      if (message._partyThread) p.forum = true;   // 사람이 만든 포스트 안에 카드
+    }
     await post.react("✅");
     await post.react("❌");
     await message.delete().catch(() => {});
     p.id = post.id;
     db.parties.push(p); saveDb();
     if (at) scheduleParty(p);
+    if (message._partyThread) partyThreadState(p, 'open');
+    if (forum && !message._fromAsk) {   // 다른 채널에서 !파티 → 어디 올라갔는지 잠깐 알려줌
+      message.channel.send({ content: `📌 모집글 올림 / 募集を作成 → ${post.url}`, allowedMentions: { parse: [] } })
+        .then((n) => setTimeout(() => n.delete().catch(() => {}), 60e3)).catch(() => {});
+    }
     // PARTY_NOTICE: 자유채팅에 새 모집 공지 한 번 (알림 없이, 모집글 링크)
     try {
       const freeId = process.env.FUN_CHANNEL || "1538870664688173066";
@@ -570,7 +612,7 @@ async function handleCommand(message) {
     return message.channel.send({ allowedMentions: { parse: [] }, content: [
       "📖 **차봇 사용법 / チャボットの使い方**",
       "",
-      "**🎮 모집 / 募集** — 모집 채널에 그냥 말로 쓰면 돼요",
+      "**🎮 모집 / 募集** — 모집 포럼에 포스트를 올리거나, 아무 채널에 그냥 말로 쓰면 돼요",
       "`토요일 9시 팰월드 4명 구함` · `토요일부터 월요일까지 마크 할 사람` · `이번 주말 롤 할 사람`",
       "-# 例: `土曜21時 パルワールド 4人募集` · `今週末 マイクラやる人`",
       "명령어로: `!파티 10/24 21:00 팰월드 5 설명` (날짜·시간·인원은 빼도 됨, 기간은 `10/24~10/26`)",
@@ -614,6 +656,7 @@ client.on("messageReactionAdd", async (reaction, user) => {
         allowedMentions: { parse: [] },
       }).catch(() => {});
       await reaction.message.reactions.removeAll().catch(() => {});
+      partyThreadState(p, 'cancel');   // PARTY_FORUM
       return;
     }
 
@@ -1063,7 +1106,7 @@ function nlParty(raw, isKnown = () => false, strict = false) {
 client.prependListener('messageCreate', (m) => {
   if (m.author?.bot || m.webhookId || !m.content || m.content.startsWith('!') || m._kurumaAsk) return;
   const chs = (process.env.PARTY_CHANNELS || '').split(',').map((x) => x.trim()).filter(Boolean);
-  const list = chs.length ? chs : [...new Set(db.parties.map((p) => p.channelId))];
+  const list = chs.length ? chs : [...new Set(db.parties.filter((p) => !p.forum).map((p) => p.channelId))];
   if (!list.includes(m.channelId)) return;
   const cmd = nlParty(m.content, (t) => !!findGame(t));
   if (cmd) { console.log('[party] 자연어 →', cmd); m.content = cmd; }
@@ -1073,8 +1116,8 @@ client.prependListener('messageCreate', (m) => {
 {
   const pending = new Map();
   const envChs = () => (process.env.PARTY_CHANNELS || '').split(',').map((x) => x.trim()).filter(Boolean);
-  const partyChannels = () => (envChs().length ? envChs() : [...new Set(db.parties.map((p) => p.channelId))]);
-  const mainParty = () => envChs()[0] || [...db.parties].reverse().find((p) => p.channelId)?.channelId;
+  const partyChannels = () => (envChs().length ? envChs() : [...new Set(db.parties.filter((p) => !p.forum).map((p) => p.channelId))]);
+  const mainParty = () => PARTY_FORUM() || envChs()[0] || [...db.parties].reverse().find((p) => p.channelId)?.channelId;
   const preview = (cmd) => {
     const m = cmd.match(/^!파티\s+(?:(\S+)\s+)??(?:(\d{1,2}:\d{2})\s+)?"([^"]+)"(?:\s+(\d{1,2}))?/);
     if (!m) return cmd;
@@ -1083,6 +1126,7 @@ client.prependListener('messageCreate', (m) => {
   client.on('messageCreate', async (m) => {
     if (m.author?.bot || m.webhookId || !m.content || m.content.startsWith('!') || m._kurumaAsk) return;
     if (partyChannels().includes(m.channelId)) return;
+    if (PARTY_FORUM() && m.channel?.parentId === PARTY_FORUM()) return;   // 모집 포스트 안 대화는 그냥 대화
     const cmd = nlParty(m.content, (t) => !!findGame(t), true);
     if (!cmd) return;
     const ask = await m.reply({
@@ -1102,11 +1146,13 @@ client.prependListener('messageCreate', (m) => {
     pending.delete(r.message.id);
     try {
       const ch = await client.channels.fetch(mainParty());
+      const sendCh = PARTY_FORUM() ? p.src.channel : ch;   // 포럼이면 카드는 handleCommand가 포스트로 만들고, 안내는 원래 채널로
       const proxy = Object.create(p.src, {
         content: { value: p.cmd, writable: true },
-        channel: { value: ch }, channelId: { value: ch.id },
+        channel: { value: sendCh }, channelId: { value: sendCh.id },
         delete: { value: async () => {} },
-        reply: { value: (o) => ch.send(typeof o === 'string' ? o : { ...o, reply: undefined }) },
+        reply: { value: (o) => sendCh.send(typeof o === 'string' ? o : { ...o, reply: undefined }) },
+        _fromAsk: { value: true },
       });
       await handleCommand(proxy);
       await r.message.edit({ content: `✅ 모집글 올렸어 / 募集を作成しました → <#${ch.id}>` }).catch(() => {});
@@ -1381,8 +1427,32 @@ require('./welcome')(client); // WELCOME
 require('./tsukkomi')(client); // TSUKKOMI: 자유채팅 가끔 츳코미
 require('./fun')(client); // FUN: 환율·생일·멤버 수 돌파 축하
 require('./gate')(client); // CARL_MOVE: 입장 인사·국적 리액션 롤 (칼봇에서 옮김)
+// PARTY_FORUM: 사람이 모집 포럼에 직접 포스트를 올리면, 제목·본문을 읽고 포스트 안에 모집 카드(✅/❌)를 닮
+client.on('threadCreate', async (th, isNew) => {
+  try {
+    if (!isNew || !PARTY_FORUM() || th.parentId !== PARTY_FORUM() || th.ownerId === client.user.id) return;
+    let starter = null;
+    for (let i = 0; i < 5 && !starter; i++) {
+      starter = await th.fetchStarterMessage().catch(() => null);
+      if (!starter) await new Promise((r) => setTimeout(r, 1500));
+    }
+    if (!starter || starter.author?.bot) return;
+    const name = th.name.trim(), body = (starter.content || '').trim();
+    const nl = nlParty(`${name} ${body} 모집`, (t) => !!findGame(t));
+    const mm = nl && nl.match(/^!파티\s+(?:(\S+)\s+)??(?:(\d{1,2}:\d{2})\s+)?"([^"]+)"(?:\s+(\d{1,2}))?/);
+    const title = mm && findGame(mm[3]) ? mm[3] : name;   // 아는 게임이면 그 이름, 아니면 포스트 제목 그대로
+    const cmd = `!파티 ${[mm?.[1], mm?.[2], `"${title}"`, mm?.[4]].filter(Boolean).join(' ')}${body ? ' ' + body : ''}`;
+    console.log('[party] 포럼 포스트 →', cmd);
+    const proxy = Object.create(starter, {
+      content: { value: cmd, writable: true },
+      delete: { value: async () => {} },   // 사람 글(포스트 본문)은 지우지 않음
+      _partyThread: { value: true },
+    });
+    await handleCommand(proxy);
+  } catch (e) { console.error('[party] 포럼 포스트 처리 실패', e.message); }
+});
 require('./party-archive')(client, () => ({   // PARTY_ARCHIVE: 끝난 모집글 → '지난 모집' 한 줄 기록 후 삭제
-  channels: (process.env.PARTY_CHANNELS || '').split(',').map((x) => x.trim()).filter(Boolean).concat(db.parties.map((p) => p.channelId)).filter((x, i, a) => a.indexOf(x) === i),
+  channels: (process.env.PARTY_CHANNELS || '').split(',').map((x) => x.trim()).filter(Boolean).concat(db.parties.filter((p) => !p.forum).map((p) => p.channelId)).filter((x, i, a) => a.indexOf(x) === i),   // 포럼 포스트는 정리 안 함
   ids: db.parties.map((p) => p.id),
 }));
 require('./music')(client); // MUSIC: 유튜브 노래 재생 (!재생 !스킵 !큐 !정지)
