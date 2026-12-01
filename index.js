@@ -297,8 +297,17 @@ async function partyThreadState(p, kind) {   // kind: open | closed | cancel
     if (!th?.isThread?.()) return;
     const all = Object.values(TAG_RE).map((re) => forumTag(th.parent, re)).filter(Boolean);
     const tag = forumTag(th.parent, TAG_RE[kind]) || (kind === 'cancel' ? forumTag(th.parent, TAG_RE.closed) : null);
+    // PARTY_CANCEL2: 봇이 만든 포스트를 ❌로 취소하면 포스트째 지움 (목록이 깔끔하게)
+    if (kind === 'cancel' && th.ownerId === client.user.id) {
+      await th.delete('모집 취소').then(() => console.log('[party] 취소된 포스트 삭제'), (e) => console.error('[party] 포스트 삭제 실패', e.message));
+      return;
+    }
     if (tag) await th.setAppliedTags([...(th.appliedTags || []).filter((t) => !all.includes(t)), tag].slice(0, 5)).catch((e) => console.error('[party] 태그 실패', e.message));
-    if (kind !== 'open') await th.setArchived(true).catch(() => {});
+    // 태그가 없어도 목록에서 바로 보이게 제목 앞에 표시
+    const mark = { closed: '⏹️ ', cancel: '❌ ' }[kind];
+    if (mark && !th.name.startsWith(mark)) await th.setName((mark + th.name).slice(0, 100)).catch((e) => console.error('[party] 제목 표시 실패 (스레드 관리 권한)', e.message));
+    if (kind === 'cancel') await th.setLocked(true).catch(() => {});
+    if (kind !== 'open') await th.setArchived(true).catch((e) => console.error('[party] 보관 실패', e.message));
   } catch (e) { console.error('[party] 포럼 상태 실패', e.message); }
 }
 
