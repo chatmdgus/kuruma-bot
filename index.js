@@ -1427,17 +1427,35 @@ require('./welcome')(client); // WELCOME
 require('./tsukkomi')(client); // TSUKKOMI: 자유채팅 가끔 츳코미
 require('./fun')(client); // FUN: 환율·생일·멤버 수 돌파 축하
 require('./gate')(client); // CARL_MOVE: 입장 인사·국적 리액션 롤 (칼봇에서 옮김)
+// FORUM_TITLE_TR: 포럼 포스트 제목이 한 언어로만 쓰였으면 '원래 제목 / 번역' 으로 바꿈 (본문은 평소 번역처럼 포스트 안에 번역 글)
+//   봇에 그 포럼의 '스레드 관리' 권한 필요. 제목에 한글·가나가 이미 둘 다 있으면 안 건드림
+client.on('threadCreate', async (th, isNew) => {
+  try {
+    if (!isNew || th.parent?.type !== 15 || th.ownerId === client.user.id) return;   // 15 = 포럼 채널
+    const name = th.name.trim();
+    if (/[가-힣]/.test(name) && /[ぁ-んァ-ヶ]/.test(name)) return;
+    const tl = detectTargetLang(name);
+    if (!tl) return;
+    const tr = (await translate(name, tl).catch(() => '')).replace(/\s+/g, ' ').trim();
+    if (!tr || tr === name) return;
+    const next = `${name} / ${tr}`.slice(0, 100);
+    await new Promise((r) => setTimeout(r, 3000));   // 모집 카드 처리(제목 읽기)가 먼저 끝나게
+    await th.setName(next, '제목 번역');
+    console.log('[forum] 제목 번역');
+  } catch (e) { console.error('[forum] 제목 번역 실패 (스레드 관리 권한 확인)', e.message); }
+});
 // PARTY_FORUM: 사람이 모집 포럼에 직접 포스트를 올리면, 제목·본문을 읽고 포스트 안에 모집 카드(✅/❌)를 닮
 client.on('threadCreate', async (th, isNew) => {
   try {
     if (!isNew || !PARTY_FORUM() || th.parentId !== PARTY_FORUM() || th.ownerId === client.user.id) return;
+    const name0 = th.name.trim();   // 제목 번역(FORUM_TITLE_TR)으로 이름이 바뀌기 전 원래 제목
     let starter = null;
     for (let i = 0; i < 5 && !starter; i++) {
       starter = await th.fetchStarterMessage().catch(() => null);
       if (!starter) await new Promise((r) => setTimeout(r, 1500));
     }
     if (!starter || starter.author?.bot) return;
-    const name = th.name.trim(), body = (starter.content || '').trim();
+    const name = name0, body = (starter.content || '').trim();
     const nl = nlParty(`${name} ${body} 모집`, (t) => !!findGame(t));
     const mm = nl && nl.match(/^!파티\s+(?:(\S+)\s+)??(?:(\d{1,2}:\d{2})\s+)?"([^"]+)"(?:\s+(\d{1,2}))?/);
     const title = mm && findGame(mm[3]) ? mm[3] : name;   // 아는 게임이면 그 이름, 아니면 포스트 제목 그대로
