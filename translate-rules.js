@@ -332,7 +332,7 @@ async function handleTermCommand(m, arg) {
 
 function politeOf(text, target) {
   const polite = target === 'JA'
-    ? /(요|니다|니까|세요|십시오|죠)(?=[\s!?.~～ㅋㅎㅠㅜ^]|$)/.test(text)
+    ? /(요|니다|니까|세요|십시오|죠)(?=[\s!?.~～ㅋㅎㅠㅜ^]|$)/.test(text.replace(/(?<=[해돼줘아어세죠네게래워와봐져])용(?![가-힣A-Za-z0-9])/g, '요').replace(/니다용(?![가-힣A-Za-z0-9])/g, '니다')) // YONG_YO2: ~용 어미도 존댓말로 봐서 formality prefer_more
     : /(です|ます|でした|ました|ません|ください)/.test(text);
   return polite ? 'prefer_more' : 'prefer_less';
 }
