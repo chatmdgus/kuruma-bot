@@ -177,6 +177,8 @@ async function translateLegacy(text, targetLang) {
 // ===== 웹훅 =====
 const webhookCache = new Map();
 async function getWebhook(channel) {
+  if (channel.isThread?.()) channel = channel.parent;   // TR_THREAD: 스레드는 웹훅이 없어서 부모 채널 웹훅 + threadId 로 보냄
+  if (!channel) throw new Error('webhook channel 없음');
   if (webhookCache.has(channel.id)) return webhookCache.get(channel.id);
   const hooks = await channel.fetchWebhooks();
   let hook = hooks.find((h) => h.owner?.id === client.user.id);
@@ -644,7 +646,8 @@ client.on("messageReactionRemove", async (reaction, user) => {
 client.on("messageCreate", async (message) => {
   try {
     if (message.author.bot || message.webhookId) return;
-    if (TRANSLATE_CHANNELS.length > 0 && !TRANSLATE_CHANNELS.includes(message.channel.id)) return;
+    const trCh = message.channel.isThread?.() ? message.channel.parentId : message.channel.id;   // TR_THREAD: 스레드는 부모 채널 기준
+    if (TRANSLATE_CHANNELS.length > 0 && !TRANSLATE_CHANNELS.includes(trCh)) return;
 
     const content = message.content?.trim();
     if (!content) return;
@@ -720,13 +723,15 @@ async function trPost(message, content) {
   if (translated.trim() === content) return;
 
   const hook = await getWebhook(message.channel);
+  const threadId = message.channel.isThread?.() ? message.channel.id : undefined;   // TR_THREAD
   const sentTr = await hook.send({
+    ...(threadId ? { threadId } : {}),
     content: subtext(translated),
     username: message.member?.displayName || message.author.username,
     avatarURL: (message.member ?? message.author).displayAvatarURL({ extension: "png", size: 128 }),
     allowedMentions: { parse: [] },   // TR_NOPING: 번역 글의 @멘션은 보이기만 하고 알림은 안 감 (원문에서 이미 감)
   });
-  if (sentTr?.id) { TR_MAP.set(message.id, { hook, id: sentTr.id }); if (TR_MAP.size > 500) TR_MAP.delete(TR_MAP.keys().next().value); }
+  if (sentTr?.id) { TR_MAP.set(message.id, { hook, id: sentTr.id, threadId }); if (TR_MAP.size > 500) TR_MAP.delete(TR_MAP.keys().next().value); }
 }
 
 // 살아있는 시각을 저장소 밖 파일에 기록 (30초마다 + 종료 직전). 다시 켜지면 그 뒤 메시지를 번역
@@ -787,7 +792,7 @@ client.on('messageDelete', async (m) => {
   const r = TR_MAP.get(m.id);
   if (!r) return;
   TR_MAP.delete(m.id);
-  await r.hook.deleteMessage(r.id).catch((e) => console.error('[tr-sync] 삭제 실패', e.message));
+  await r.hook.deleteMessage(r.id, r.threadId).catch((e) => console.error('[tr-sync] 삭제 실패', e.message));
 });
 client.on('messageUpdate', async (oldM, m) => {
   const r = TR_MAP.get(m.id);
@@ -797,7 +802,7 @@ client.on('messageUpdate', async (oldM, m) => {
   const tl = detectTargetLang(m.content);
   if (!tl) return;
   const t = await translate(m.content, tl).catch(() => null);
-  if (t) await r.hook.editMessage(r.id, { content: subtext(t), allowedMentions: { parse: [] } }).catch((e) => console.error('[tr-sync] 수정 실패', e.message));
+  if (t) await r.hook.editMessage(r.id, { content: subtext(t), allowedMentions: { parse: [] }, ...(r.threadId ? { threadId: r.threadId } : {}) }).catch((e) => console.error('[tr-sync] 수정 실패', e.message));
 });
 require('./steam-picks')(client);
 
