@@ -167,14 +167,28 @@ const cleanQuery = (q) => q.replace(/\b(Spotify|Apple Music|Melon)\b|멜론|song
   .replace(/[|·•/\\\-–—]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
 
 // 검색어/링크 → [{ title, url, duration }]
+// MUSIC_SEARCH2: 제목 검색은 먼저 유튜브 뮤직 '노래' 탭에서 찾음 → 라이브·직캠 말고 음원(공식 오디오)이 먼저 나옴
+//   '라이브·커버·MV·가사' 같은 말이 들어가면 일반 유튜브 검색 (그런 영상을 찾는 거니까). 유튜브 뮤직에서 못 찾으면 일반 검색으로
+const WANT_VIDEO = /라이브|live|ライブ|커버|cover|カバー|직캠|fancam|무대|stage|remix|리믹스|\bmv\b|뮤비|뮤직비디오|가사|lyrics|歌詞|\d+\s*시간|hour|플리|playlist|모음|메들리|medley/i;
 async function resolveTracks(q) {
   const isUrl = /^https?:\/\//i.test(q);
-  const target = isUrl ? q : `ytsearch1:${q}`;
-  const playlist = isUrl && isPlaylistUrl(q);
+  if (!isUrl && !WANT_VIDEO.test(q)) {
+    try {
+      const r = await resolveRaw(`https://music.youtube.com/search?q=${encodeURIComponent(q)}#songs`, false, ['-I', '1']);
+      if (r.length) return r;
+    } catch (e) {
+      const msg = e.stderr || e.message || '';
+      if (/not a bot|Sign in to confirm/i.test(msg)) throw e;   // 봇 판정이면 일반 검색도 똑같이 막힘
+      console.error('[music] 유튜브 뮤직 검색 실패 → 일반 검색', msg.split('\n').filter(Boolean).pop());
+    }
+  }
+  return resolveRaw(isUrl ? q : `ytsearch1:${q}`, isUrl && isPlaylistUrl(q));
+}
+async function resolveRaw(target, playlist, extra = ['--no-playlist']) {
   // MUSIC_FAST: 한 곡(검색·링크)은 여기서 음원 주소까지 한 번에 받아둠 → 재생할 때 유튜브 해독을 또 안 함
   const args = playlist
     ? ['--flat-playlist', '-O', '%(.{id,title,duration,webpage_url,url,ie_key,extractor_key})j', '--playlist-end', String(PLAYLIST_MAX)]
-    : ['-f', FORMAT, '-O', '%(.{id,title,duration,webpage_url,url,ie_key,extractor_key})j', '--no-playlist'];
+    : ['-f', FORMAT, '-O', '%(.{id,title,duration,webpage_url,url,ie_key,extractor_key})j', ...extra];
   const out = await run([...args, target]);
   const list = [];
   for (const line of out.split('\n')) {
@@ -426,7 +440,8 @@ async function handle(m, kind, arg) {
     s.queue.push(...tracks);
     const wasIdle = !s.current;
     if (!wasIdle && s.queue[0]) fetchDirect(s.queue[0]);   // 바로 다음 곡이면 미리 받아둠
-    const head = wasIdle ? `⏳ ${label(tracks[0])} — ${bi('불러오는 중', '読み込み中').replace('\n', ' ')}` : `➕ ${label(tracks[0])} — ${bi(`대기 ${s.queue.length - tracks.length + 1}번`, `${s.queue.length - tracks.length + 1}番目`).replace('\n', ' ')}`;
+    const pos = s.queue.length - tracks.length + 1;
+    const head = wasIdle ? `⏳ ${label(tracks[0])} — 불러오는 중 / 読み込み中` : `➕ ${label(tracks[0])} — 대기 ${pos}번 / ${pos}番目`;
     const more = tracks.length > 1 ? `\n${bi(`외 ${tracks.length - 1}곡 추가`, `ほか${tracks.length - 1}曲追加`)}` : '';
     const sent = await m.reply({ content: head + more + via + (tooLong ? `\n-# ${tooLong}곡은 너무 길어서 뺌 / ${tooLong}曲は長すぎて除外` : ''), allowedMentions: { parse: [] } }).catch(() => null);
     if (wasIdle) {   // MUSIC_SYNC: 답장 먼저 → 소리 나오면 그 답장을 '🎵'로 바꿈 (more·via 줄은 유지)
