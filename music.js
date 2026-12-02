@@ -59,11 +59,25 @@ function baseArgs() {
   const a = ['--ignore-config', '--no-warnings'];
   if (fs.existsSync(DENO)) a.push('--js-runtimes', `deno:${DENO}`);
   if (COOKIES && fs.existsSync(COOKIES)) {
-    // MUSIC_COOKIE_RO: yt-dlp는 끝날 때 쿠키 파일을 덮어씀 → 유튜브가 세션을 바꾸면 원본이 망가짐. 매번 임시 복사본을 넘기고 원본은 그대로 둠
-    const tmp = path.join(os.tmpdir(), `yt-cookies-${process.pid}.txt`);
-    try { fs.copyFileSync(COOKIES, tmp); fs.chmodSync(tmp, 0o600); a.push('--cookies', tmp); } catch { a.push('--cookies', COOKIES); }
+    // MUSIC_COOKIE_SYNC: 매번 임시 복사본을 넘기고, 끝난 뒤 로그인 쿠키가 살아 있을 때만 원본에 되돌려 씀
+    //   (유튜브가 주기적으로 갱신해 주는 쿠키는 이어받고, 봇 판정으로 지워진 쿠키는 원본을 망가뜨리지 않게)
+    const tmp = path.join(os.tmpdir(), `yt-cookies-${process.pid}-${++ckSeq}.txt`);
+    try { fs.copyFileSync(COOKIES, tmp); fs.chmodSync(tmp, 0o600); a.push('--cookies', tmp); a.cookieTmp = tmp; } catch { a.push('--cookies', COOKIES); }
   }
   return a;
+}
+let ckSeq = 0;
+const AUTH_COOKIE = /\t(__Secure-3PSID|__Secure-1PSID|SAPISID|LOGIN_INFO)\t/;
+function syncCookies(tmp, ok = true) {
+  if (!tmp) return;
+  try {
+    if (ok) {
+      const nu = fs.readFileSync(tmp, 'utf8'), old = fs.readFileSync(COOKIES, 'utf8');
+      if (nu !== old && AUTH_COOKIE.test(nu) && nu.length >= old.length * 0.7) {
+        fs.writeFileSync(COOKIES + '.new', nu, { mode: 0o600 }); fs.renameSync(COOKIES + '.new', COOKIES);
+      }
+    }
+  } catch {} finally { fs.unlink(tmp, () => {}); }
 }
 const FORMAT = 'bestaudio[acodec=opus]/bestaudio/best';
 const DIRECT_TTL = 4 * 3600e3;   // 유튜브 음원 주소는 6시간쯤 유효 → 4시간까지만 씀
@@ -82,7 +96,9 @@ const hasYtdlp = () => { try { fs.accessSync(YTDLP, fs.constants.X_OK); return t
 function run(args, timeout = 40e3, low = false) {
   const [cmd, pre] = low ? ['nice', ['-n', '10', YTDLP]] : [YTDLP, []];   // 미리 받기는 낮은 우선순위로 (재생 중인 곡이 안 끊기게)
   return new Promise((resolve, reject) => {
-    execFile(cmd, [...pre, ...baseArgs(), ...args], { timeout, maxBuffer: 16 * 1024 * 1024 }, (err, out, errOut) => {
+    const ba = baseArgs();
+    execFile(cmd, [...pre, ...ba, ...args], { timeout, maxBuffer: 16 * 1024 * 1024 }, (err, out, errOut) => {
+      syncCookies(ba.cookieTmp, !/not a bot|Sign in to confirm/i.test(String(errOut || '')));
       if (err) { err.stderr = String(errOut || ''); return reject(err); }
       resolve(String(out));
     });
@@ -228,7 +244,9 @@ function startStream(url, { volume = VOLUME, seek = 0, direct = null } = {}) {
       kill() { if (f.exitCode === null && !f.killed) { try { f.kill('SIGKILL'); } catch {} } },
     };
   }
-  const y = spawn(YTDLP, [...baseArgs(), '-q', '--no-progress', '--no-playlist', '-f', FORMAT, '-o', '-', url]);
+  const ba = baseArgs();
+  const y = spawn(YTDLP, [...ba, '-q', '--no-progress', '--no-playlist', '-f', FORMAT, '-o', '-', url]);
+  y.on('close', (code) => syncCookies(ba.cookieTmp, code === 0));
   const f = spawn('ffmpeg', ['-loglevel', 'error', '-i', 'pipe:0', ...ss, ...out]);
   let err = '', onData = null;
   y.stdout.once('data', () => onData?.());
