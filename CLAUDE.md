@@ -32,7 +32,7 @@ OVERLAY_PORT(없으면 오버레이 중계 꺼짐), OVERLAY_GUILD_ID, OVERLAY_CH
 - overlay-relay.js: 데스크톱 오버레이 앱(chatmdgus/kuruma-overlay)용 WebSocket 중계. 127.0.0.1:OVERLAY_PORT, `ws` 패키지 필요
 - 서버 홈(~)의 상태 파일: .tsukkomi-state.json, .kuruma-fun.json(생일), .welcome-state.json, .tr-alive.json, .kuruma-gate.json(역할 메시지 ID), .kuruma-log.json(로그 채널), .kuruma-overlay-sessions.json(오버레이 로그인 세션 해시) — 저장소 밖
 - fullwidth-cmd.js: 일본어 입력기 전각 "！"·전각 숫자·공백 명령어도 인식 (명령어 이름은 소스에서 자동 수집, index.js 맨 끝 등록)
-- music.js: 유튜브 노래 재생(!재생 !스킵 !큐 !정지 !일시정지 !재개 !셔플 !지금곡). yt-dlp+deno는 서버 ~/bin (scripts/install-music.sh). 봇 판정 줄이는 PO 토큰 서버는 scripts/install-pot.sh (pm2 bgutil-pot, 127.0.0.1:4416, deno로 실행). 음성 연결은 tts.js와 공유(tts.hooks)
+- music.js: (지금 꺼져 있음 — index.js require 주석, MUSIC_OFF) 유튜브 노래 재생(!재생 !스킵 !큐 !정지 !일시정지 !재개 !셔플 !지금곡). yt-dlp+deno는 서버 ~/bin (scripts/install-music.sh). 봇 판정 줄이는 PO 토큰 서버는 scripts/install-pot.sh (pm2 bgutil-pot, 127.0.0.1:4416, deno로 실행). 음성 연결은 tts.js와 공유(tts.hooks)
 - booth-free.js, booth-watch.js, steam-sale.js, steam-picks.js, member-count.js, keep-mine.js, tts.js, fetch-games.js
 - 데이터 파일은 서버에만 있다. 단어장/이름은 디스코드 명령(!단어, !이름, !게임별명)으로 관리한다.
 
