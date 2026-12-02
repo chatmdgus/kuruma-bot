@@ -56,7 +56,11 @@ const CMD_OF = new Map(Object.entries(CMD).flatMap(([k, v]) => v.map((c) => [c, 
 function baseArgs() {
   const a = ['--ignore-config', '--no-warnings'];
   if (fs.existsSync(DENO)) a.push('--js-runtimes', `deno:${DENO}`);
-  if (COOKIES && fs.existsSync(COOKIES)) a.push('--cookies', COOKIES);
+  if (COOKIES && fs.existsSync(COOKIES)) {
+    // MUSIC_COOKIE_RO: yt-dlp는 끝날 때 쿠키 파일을 덮어씀 → 유튜브가 세션을 바꾸면 원본이 망가짐. 매번 임시 복사본을 넘기고 원본은 그대로 둠
+    const tmp = path.join(os.tmpdir(), `yt-cookies-${process.pid}.txt`);
+    try { fs.copyFileSync(COOKIES, tmp); fs.chmodSync(tmp, 0o600); a.push('--cookies', tmp); } catch { a.push('--cookies', COOKIES); }
+  }
   return a;
 }
 const FORMAT = 'bestaudio[acodec=opus]/bestaudio/best';
