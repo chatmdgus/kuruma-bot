@@ -147,7 +147,7 @@ function preKO(s) {
   s = s.replace(/(?<![가-힣])모해(?=요?(?![가-힣]))/g, '뭐해'); // MOHAE: 뭐해 장난 표기 모해를 DeepL이 中傷/どうした로 오역
   s = s.replace(/미아내/g, '미안해'); // MIANAE: 미안해 장난 표기 미아내를 DeepL이 ミア内/迷子로 오역
   s = s.replace(/들켯/g, '들켰'); // DEULKYEOT: 들켰 오타 들켯을 DeepL이 覗いた로 오역
-  s = s.replace(/(?<=[해돼줘아어세죠네게래워와봐져])용(?![가-힣A-Za-z0-9])/g, '요').replace(/니다용(?![가-힣A-Za-z0-9])/g, '니다'); // YONG_YO: 애교 어미 ~용을 DeepL이 반말(いいんだ/お願いするよ/いいよ)로
+  s = s.replace(/(?<=[해돼줘아어세죠네게래워와봐져])용(?![가-힣A-Za-z0-9])/g, '요').replace(/(?<=[세네])여(?![가-힣A-Za-z0-9])/g, '요') /* YEO_YO: ~세여/~네여도 요로 (DeepL이 来い/な 반말로) */.replace(/니다용(?![가-힣A-Za-z0-9])/g, '니다'); // YONG_YO: 애교 어미 ~용을 DeepL이 반말(いいんだ/お願いするよ/いいよ)로
   s = s.replace(/미쳣/g, '미쳤'); // MICHYEOT: 미쳤 오타 미쳣을 DeepL이 ミチェジ로 음역 // KIYEO: 귀여운 오타 기여운/기여웡을 DeepL이 キユン/キ・ヨウォン으로 음역
   s = s.replace(/하실\s*분(?=(?:\s|[~～!.]|<x>[^<]*<\/x>)*$)/g, '하실 분 있나요?'); // RECRUIT_Q2: 끝이 "하실 분"이면 DeepL이 "~する人"로 끊김
   for (const [re, ja] of KO_ONLY) s = s.replace(re, () => X(ja));
@@ -332,7 +332,7 @@ async function handleTermCommand(m, arg) {
 
 function politeOf(text, target) {
   const polite = target === 'JA'
-    ? /(요|니다|니까|세요|십시오|죠)(?=[\s!?.~～ㅋㅎㅠㅜ^]|$)/.test(text.replace(/(?<=[해돼줘아어세죠네게래워와봐져])용(?![가-힣A-Za-z0-9])/g, '요').replace(/니다용(?![가-힣A-Za-z0-9])/g, '니다')) // YONG_YO2: ~용 어미도 존댓말로 봐서 formality prefer_more
+    ? /(요|니다|니까|세요|십시오|죠)(?=[\s!?.~～ㅋㅎㅠㅜ^]|$)/.test(text.replace(/(?<=[세네])여(?![가-힣A-Za-z0-9])/g, '요').replace(/(?<=[해돼줘아어세죠네게래워와봐져])용(?![가-힣A-Za-z0-9])/g, '요').replace(/니다용(?![가-힣A-Za-z0-9])/g, '니다')) // YONG_YO2: ~용 어미도 존댓말로 봐서 formality prefer_more
     : /(です|ます|でした|ました|ません|ください)/.test(text);
   return polite ? 'prefer_more' : 'prefer_less';
 }
