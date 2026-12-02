@@ -84,6 +84,19 @@ function run(args, timeout = 40e3, low = false) {
 }
 
 // MUSIC_YT_ONLY: 링크는 유튜브·유튜브 뮤직만 (다른 주소로 서버가 접속하지 않게)
+// MUSIC_WRAP: 유튜브 영상을 감싼 다른 사이트 링크 → 유튜브 주소로 바꿈 (그 사이트에는 접속 안 하고 주소에서 영상 ID만 꺼냄)
+//   youplayer.co.kr/s/ytb/<ID>, youtube-nocookie.com/embed/<ID>, youtube.com/shorts·live·embed/<ID>
+function toYoutube(u) {
+  let url; try { url = new URL(u); } catch { return u; }
+  const host = url.hostname.replace(/^www\./i, '').toLowerCase();
+  const id = (re) => (url.pathname.match(re) || [])[1];
+  let v = null;
+  if (/^youplayer\.co\.kr$/.test(host)) v = id(/\/ytb\/([\w-]{11})(?:\/|$)/);
+  else if (/^youtube-nocookie\.com$/.test(host)) v = id(/\/embed\/([\w-]{11})/);
+  else if (/^(m\.|music\.)?youtube\.com$/.test(host)) v = id(/^\/(?:shorts|live|embed)\/([\w-]{11})/);
+  return v ? `https://www.youtube.com/watch?v=${v}` : u;
+}
+
 function isYoutubeUrl(u) {
   try {
     const url = new URL(u);
@@ -311,7 +324,7 @@ async function handle(m, kind, arg) {
     if (!vc) return m.reply(bi('음성 채널에 먼저 들어가 줘', '先にボイスチャンネルに入って'));
     if (busy && busy !== vc.id) return m.reply(bi(`지금 <#${busy}>에서 틀고 있음`, `今 <#${busy}> で再生中`));
     if (!hasYtdlp()) return m.reply(bi('서버에 yt-dlp가 없음 (설치 필요)', 'サーバーにyt-dlpがない（要インストール）'));
-    const q = arg.replace(/^<(https?:\/\/[^>]+)>$/, '$1');
+    const q = toYoutube(arg.replace(/^<(https?:\/\/[^>]+)>$/, '$1'));
     if (/^https?:\/\//i.test(q) && !isYoutubeUrl(q)) return m.reply(bi('유튜브·유튜브 뮤직 링크만 됨 (아니면 제목으로 검색)', 'YouTube・YouTube Musicのリンクだけ（それ以外は曲名で検索）'));
     const looking = m.react('🔍').catch(() => null);
     let tracks;
@@ -442,4 +455,4 @@ module.exports = function (client) {
   setTimeout(updateYtdlp, 60e3);
   setInterval(updateYtdlp, 24 * 3600e3);
 };
-module.exports._test = { resolveTracks, isPlaylistUrl, isYoutubeUrl, errHint, fmt, states, getState, playNext, clear };
+module.exports._test = { resolveTracks, isPlaylistUrl, isYoutubeUrl, toYoutube, errHint, fmt, states, getState, playNext, clear };
