@@ -82,10 +82,17 @@ function syncCookies(tmp, ok = true) {
 const FORMAT = 'bestaudio[acodec=opus]/bestaudio/best';
 const DIRECT_TTL = 4 * 3600e3;   // 유튜브 음원 주소는 6시간쯤 유효 → 4시간까지만 씀
 const freshDirect = (t) => (t.direct && Date.now() - t.direct.at < DIRECT_TTL ? t.direct.url : null);
+async function resolveLazy(t) {   // MUSIC_SVC_LIST: 스포티파이 등 목록의 곡은 차례가 올 때 유튜브에서 찾음
+  if (t.url || !t.query) return;
+  const r = await resolveTracks(t.query);
+  if (!r.length) throw new Error('못 찾음');
+  t.url = r[0].url; t.direct = r[0].direct; if (!t.duration) t.duration = r[0].duration;
+}
 async function fetchDirect(t, low = true) {   // 다음 곡 음원 주소 미리 받기
   if (freshDirect(t) || t.fetching) return;
   t.fetching = true;
   try {
+    if (!t.url) { await resolveLazy(t); return; }
     const u = (await run(['-f', FORMAT, '-O', 'url', '--no-playlist', t.url], 60e3, low)).trim().split('\n').pop();
     if (/^https?:\/\//.test(u)) t.direct = { url: u, at: Date.now() };
   } catch (e) { console.error('[music] 미리 받기 실패', t.url, (e.stderr || e.message).split('\n').filter(Boolean).pop()); }
@@ -131,7 +138,9 @@ function isPlaylistUrl(u) {
     const url = new URL(u);
     if (/soundcloud\.com$/i.test(url.hostname) && /\/sets\//.test(url.pathname)) return true;   // 사클 재생목록
     if (/bandcamp\.com$/i.test(url.hostname) && /^\/album\//.test(url.pathname)) return true;      // 밴드캠프 앨범
-    return url.searchParams.has('list') && (!url.searchParams.has('v') || url.pathname.startsWith('/playlist'));
+    // MUSIC_LIST: 유튜브·유튜브 뮤직은 list= 가 있으면 재생목록·믹스 통째로 (v= 가 있으면 그 곡부터). 나만 보기(비공개) 목록은 못 읽음
+    const list = url.searchParams.get('list') || '';
+    return !!list && !/^(WL|LL|LM)$/.test(list);
   } catch { return false; }
 }
 
@@ -179,6 +188,40 @@ function songQuery(svc, html) {
   if (svc === 'Apple Music' && (m = (ogt || title).match(/^(.+?)(?: - Song by | by |\s*-\s*)(.+?)(?: on Apple Music| - Apple Music)?$/i))) return `${m[2]} ${m[1]}`;
   return [ogt, ogd.length < 80 ? ogd : ''].filter(Boolean).join(' ') || title;   // 멜론 등: 제목·설명 그대로
 }
+function svcIsList(name, u) {
+  let x; try { x = new URL(u); } catch { return false; }
+  if (name === 'Spotify') return /\/(playlist|album)\//.test(x.pathname);
+  if (name === 'Apple Music') return /\/(playlist|album)\//.test(x.pathname) && !x.searchParams.has('i');
+  if (name === 'Melon') return /playlist|plylst|album|chart|dj\//i.test(x.pathname + x.search);
+  return false;   // 짧은 링크(kko.to·spotify.link)는 한 곡으로 처리
+}
+async function svcList(name, u) {
+  const out = [];
+  const add = (title, artist, dur) => { title = unent(title); artist = unent(artist || ''); if (title) out.push({ title: artist ? `${artist} - ${title}` : title, query: cleanQuery(`${artist} ${title}`), duration: Number(dur) || 0 }); };
+  if (name === 'Spotify') {   // embed 페이지 안 __NEXT_DATA__ 의 trackList (API 키 없이 최대 100곡)
+    const m = new URL(u).pathname.match(/\/(playlist|album)\/([A-Za-z0-9]+)/);
+    const html = await fetchSvcPage(`https://open.spotify.com/embed/${m[1]}/${m[2]}`);
+    const j = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+    let list = [];
+    try { list = JSON.parse(j[1]).props.pageProps.state.data.entity.trackList || []; } catch {}
+    for (const t of list) add(t.title, t.subtitle, (t.duration || 0) / 1000);
+    if (!out.length) for (const mm of html.matchAll(/"title":"((?:[^"\\]|\\.)+)","subtitle":"((?:[^"\\]|\\.)+)"/g)) add(JSON.parse(`"${mm[1]}"`), JSON.parse(`"${mm[2]}"`));
+  } else if (name === 'Apple Music') {   // JSON-LD 의 track 목록
+    const html = await fetchSvcPage(u);
+    for (const sc of html.matchAll(/<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/g)) {
+      let d; try { d = JSON.parse(sc[1]); } catch { continue; }
+      const tracks = d.track || d.tracks || d?.mainEntity?.track || [];
+      const byAll = d.byArtist?.name || (Array.isArray(d.byArtist) ? d.byArtist[0]?.name : '');
+      for (const t of [].concat(tracks)) add(t.name, t.byArtist?.name || (Array.isArray(t.byArtist) ? t.byArtist[0]?.name : '') || byAll);
+    }
+  } else if (name === 'Melon') {   // 표의 '곡명 재생' / '아티스트 - 페이지 이동' 링크 제목
+    const html = await fetchSvcPage(u);
+    const titles = [...html.matchAll(/title="([^"]+?) 재생"/g)].map((x) => x[1]).filter((x) => !/^(전체|선택)/.test(x));
+    const artists = [...html.matchAll(/goArtistDetail\([^)]*\)[^>]*title="([^"]+?) - 페이지 이동"/g)].map((x) => x[1]);
+    titles.forEach((t, i) => add(t, artists[i] || ''));
+  }
+  return out;
+}
 const cleanQuery = (q) => q.replace(/\b(Spotify|Apple Music|Melon)\b|멜론|song and lyrics by|on Apple Music|Song by/gi, ' ')
   .replace(/[|·•/\\\-–—]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
 
@@ -198,7 +241,14 @@ async function resolveTracks(q) {
       console.error('[music] 유튜브 뮤직 검색 실패 → 일반 검색', msg.split('\n').filter(Boolean).pop());
     }
   }
-  return resolveRaw(isUrl ? q : `ytsearch1:${q}`, isUrl && isPlaylistUrl(q));
+  const pl = isUrl && isPlaylistUrl(q);
+  let r = await resolveRaw(isUrl ? q : `ytsearch1:${q}`, pl);
+  if (pl) {   // v= 곡부터 시작
+    let v = null; try { v = new URL(q).searchParams.get('v'); } catch {}
+    const i = v ? r.findIndex((t) => t.url.endsWith(`v=${v}`)) : -1;
+    if (i > 0) r = r.slice(i);
+  }
+  return r;
 }
 async function resolveRaw(target, playlist, extra = ['--no-playlist']) {
   // MUSIC_FAST: 한 곡(검색·링크)은 여기서 음원 주소까지 한 번에 받아둠 → 재생할 때 유튜브 해독을 또 안 함
@@ -350,6 +400,22 @@ function playNext(guildId) {
   const t = st.queue.shift();
   if (!t) return;
   st.current = t;
+  if (!t.url) {   // 아직 유튜브에서 안 찾은 곡 (스포티파이 등 목록)
+    resolveLazy(t).then(() => {
+      if (states.get(guildId) !== st || st.current !== t) return;
+      if (t.skipped) { st.current = null; return playNext(guildId); }
+      startTrack(guildId, st, t);
+    }).catch((e) => {
+      if (states.get(guildId) !== st || st.current !== t) return;
+      console.error('[music] 목록 곡 못 찾음', t.query, e.message);
+      say(st, `⚠️ ${label(t)} — 유튜브에서 못 찾아서 넘김 / YouTubeで見つからずスキップ`);
+      st.current = null; playNext(guildId);
+    });
+    return;
+  }
+  startTrack(guildId, st, t);
+}
+function startTrack(guildId, st, t) {
   st.seek = 0;
   st.proc = startStream(t.url, { volume: st.volume, direct: freshDirect(t) });
   st.player.play(createAudioResource(st.proc.stream, { inputType: StreamType.OggOpus, metadata: t }));
@@ -418,7 +484,19 @@ async function handle(m, kind, arg) {
     }
     const looking = m.react('🔍').catch(() => null);
     let via = '';
-    if (svc) {   // MUSIC_SVC: 곡 정보만 읽고 유튜브에서 검색
+    let lazy = null;
+    if (svc && svcIsList(svc.name, q)) {   // MUSIC_SVC_LIST: 스포티파이·애플 뮤직·멜론 플레이리스트/앨범 → 곡 목록만 읽고, 곡마다 차례가 오면 유튜브에서 찾음
+      try {
+        lazy = (await svcList(svc.name, q)).slice(0, PLAYLIST_MAX);
+        if (!lazy.length) throw new Error('곡 목록 없음');
+        console.log(`[music] ${svc.name} 목록 ${lazy.length}곡`);
+        via = `\n-# 🔁 ${svc.name} ${bi('목록 → 곡마다 YouTube에서 찾아서 재생', 'リスト → 1曲ずつYouTubeで探して再生').replace('\n-# ', ' / ')}`;
+      } catch (e) {
+        console.error('[music]', svc.name, '목록 읽기 실패', e.message);
+        looking.then((r) => r?.users.remove(m.client.user.id)).catch(() => {});
+        return m.reply(bi(`${svc.name} 목록을 못 읽음 — 공개 목록인지 확인해줘`, `${svc.name}のリストを読めなかった — 公開リストか確認して`));
+      }
+    } else if (svc) {   // MUSIC_SVC: 곡 정보만 읽고 유튜브에서 검색
       try {
         const sq = cleanQuery(songQuery(svc.name, await fetchSvcPage(q)));
         if (!sq) throw new Error('곡 정보 없음');
@@ -432,7 +510,8 @@ async function handle(m, kind, arg) {
       }
     }
     let tracks;
-    try { tracks = await resolveTracks(q); } catch (e) {
+    if (lazy) tracks = lazy;
+    else try { tracks = await resolveTracks(q); } catch (e) {
       console.error('[music] 검색 실패', q, (e.stderr || e.message).split('\n').filter(Boolean).slice(-2).join(' | '));
       return m.reply(errHint(e.stderr || e.message));
     } finally { looking.then((r) => r?.users.remove(m.client.user.id)).catch(() => {}); }
@@ -489,6 +568,7 @@ async function handle(m, kind, arg) {
 
   if (kind === 'skip') {
     if (st.current) st.current.skipped = true;
+    if (st.current && !st.proc) { st.current = null; playNext(g); return m.react('⏭️').catch(() => {}); }   // 아직 찾는 중이던 곡
     st.player.stop(true);
     return m.react('⏭️').catch(() => {});
   }
@@ -560,4 +640,4 @@ module.exports = function (client) {
   setTimeout(updateYtdlp, 60e3);
   setInterval(updateYtdlp, 24 * 3600e3);
 };
-module.exports._test = { resolveTracks, isPlaylistUrl, isYoutubeUrl, toYoutube, svcOf, songQuery, cleanQuery, isDirectSite, errHint, fmt, states, getState, playNext, clear };
+module.exports._test = { svcIsList, svcList, resolveTracks, isPlaylistUrl, isYoutubeUrl, toYoutube, svcOf, songQuery, cleanQuery, isDirectSite, errHint, fmt, states, getState, playNext, clear };
