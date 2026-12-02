@@ -111,9 +111,58 @@ function isYoutubeUrl(u) {
 function isPlaylistUrl(u) {
   try {
     const url = new URL(u);
+    if (/soundcloud\.com$/i.test(url.hostname) && /\/sets\//.test(url.pathname)) return true;   // 사클 재생목록
+    if (/bandcamp\.com$/i.test(url.hostname) && /^\/album\//.test(url.pathname)) return true;      // 밴드캠프 앨범
     return url.searchParams.has('list') && (!url.searchParams.has('v') || url.pathname.startsWith('/playlist'));
   } catch { return false; }
 }
+
+// MUSIC_SITES: 유튜브 말고 yt-dlp로 바로 트는 사이트 (이 주소들만 허용)
+const DIRECT_HOSTS = /(^|\.)(soundcloud\.com|nicovideo\.jp|nico\.ms|bandcamp\.com|bilibili\.com|b23\.tv|twitch\.tv)$/i;
+const isDirectSite = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) && DIRECT_HOSTS.test(x.hostname); } catch { return false; } };
+
+// MUSIC_SVC: 스포티파이·애플 뮤직·멜론 링크 → 페이지에서 곡 제목·가수만 읽어서 유튜브에서 같은 곡 검색 (음원은 DRM이라 직접 못 틂)
+const SVC = [
+  { name: 'Spotify', host: /(^|\.)(open\.spotify\.com|spotify\.link)$/i },
+  { name: 'Apple Music', host: /(^|\.)(music\.apple\.com)$/i },
+  { name: 'Melon', host: /(^|\.)(melon\.com|kko\.to|melon\.link)$/i },
+];
+const svcOf = (u) => { try { const h = new URL(u).hostname; return SVC.find((x) => x.host.test(h)) || null; } catch { return null; } };
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+async function fetchSvcPage(u) {   // 리다이렉트는 위 서비스 주소로만 따라감 (다른 곳으로 새지 않게)
+  for (let i = 0; i < 4; i++) {
+    const r = await fetch(u, { redirect: 'manual', headers: { 'user-agent': UA, 'accept-language': 'ko,ja;q=0.8,en;q=0.6' }, signal: AbortSignal.timeout(8000) });
+    const loc = r.headers.get('location');
+    if (r.status >= 300 && r.status < 400 && loc) {
+      const next = new URL(loc, u).href;
+      if (!svcOf(next)) throw new Error('다른 사이트로 넘어감');
+      u = next; continue;
+    }
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return (await r.text()).slice(0, 500000);
+  }
+  throw new Error('리다이렉트가 너무 많음');
+}
+const unent = (x) => String(x || '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#0?39;|&#x27;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+  .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&#x([\da-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16))).replace(/[\u200e\u200f\u200b]/g, '').trim();
+function metaOf(html, key) {
+  const a = html.match(new RegExp(`<meta[^>]+(?:property|name)=["']${key}["'][^>]*content=["']([^"']*)`, 'i'))
+    || html.match(new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]*(?:property|name)=["']${key}["']`, 'i'));
+  return unent(a?.[1]);
+}
+function songQuery(svc, html) {
+  const title = unent((html.match(/<title[^>]*>([^<]*)<\/title>/i) || [])[1]);
+  const ogt = metaOf(html, 'og:title'), ogd = metaOf(html, 'og:description');
+  let m;
+  if (svc === 'Spotify') {
+    if ((m = title.match(/^(.+?) - (?:song|single|ep)(?: and lyrics)? by (.+?) \| Spotify$/i))) return `${m[2]} ${m[1]}`;
+    if (ogt && ogd) return `${ogd.split('·')[0].trim()} ${ogt}`;   // og:description = '가수 · 곡 · 2020'
+  }
+  if (svc === 'Apple Music' && (m = (ogt || title).match(/^(.+?)(?: - Song by | by |\s*-\s*)(.+?)(?: on Apple Music| - Apple Music)?$/i))) return `${m[2]} ${m[1]}`;
+  return [ogt, ogd.length < 80 ? ogd : ''].filter(Boolean).join(' ') || title;   // 멜론 등: 제목·설명 그대로
+}
+const cleanQuery = (q) => q.replace(/\b(Spotify|Apple Music|Melon)\b|멜론|song and lyrics by|on Apple Music|Song by/gi, ' ')
+  .replace(/[|·•/\\\-–—]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
 
 // 검색어/링크 → [{ title, url, duration }]
 async function resolveTracks(q) {
@@ -328,9 +377,26 @@ async function handle(m, kind, arg) {
     if (!vc) return m.reply(bi('음성 채널에 먼저 들어가 줘', '先にボイスチャンネルに入って'));
     if (busy && busy !== vc.id) return m.reply(bi(`지금 <#${busy}>에서 틀고 있음`, `今 <#${busy}> で再生中`));
     if (!hasYtdlp()) return m.reply(bi('서버에 yt-dlp가 없음 (설치 필요)', 'サーバーにyt-dlpがない（要インストール）'));
-    const q = toYoutube(arg.replace(/^<(https?:\/\/[^>]+)>$/, '$1'));
-    if (/^https?:\/\//i.test(q) && !isYoutubeUrl(q)) return m.reply(bi('유튜브·유튜브 뮤직 링크만 됨 (아니면 제목으로 검색)', 'YouTube・YouTube Musicのリンクだけ（それ以外は曲名で検索）'));
+    let q = toYoutube(arg.replace(/^<(https?:\/\/[^>]+)>$/, '$1'));
+    const svc = /^https?:\/\//i.test(q) ? svcOf(q) : null;
+    if (/^https?:\/\//i.test(q) && !svc && !isYoutubeUrl(q) && !isDirectSite(q)) {
+      return m.reply(bi('유튜브·스포티파이·애플 뮤직·멜론·사운드클라우드·니코동·밴드캠프 링크만 됨 (아니면 제목으로 검색)', 'YouTube・Spotify・Apple Music・Melon・SoundCloud・ニコ動・Bandcampのリンクだけ（それ以外は曲名で検索）'));
+    }
     const looking = m.react('🔍').catch(() => null);
+    let via = '';
+    if (svc) {   // MUSIC_SVC: 곡 정보만 읽고 유튜브에서 검색
+      try {
+        const sq = cleanQuery(songQuery(svc.name, await fetchSvcPage(q)));
+        if (!sq) throw new Error('곡 정보 없음');
+        console.log(`[music] ${svc.name} → 검색:`, sq);
+        via = `\n-# 🔁 ${svc.name} → YouTube: ${sq}`;
+        q = sq;
+      } catch (e) {
+        console.error('[music]', svc.name, '읽기 실패', e.message);
+        looking.then((r) => r?.users.remove(m.client.user.id)).catch(() => {});
+        return m.reply(bi(`${svc.name} 링크에서 곡 정보를 못 읽음 — 곡 제목으로 쳐줘`, `${svc.name}のリンクから曲情報を読めなかった — 曲名で検索して`));
+      }
+    }
     let tracks;
     try { tracks = await resolveTracks(q); } catch (e) {
       console.error('[music] 검색 실패', q, (e.stderr || e.message).split('\n').filter(Boolean).slice(-2).join(' | '));
@@ -360,9 +426,9 @@ async function handle(m, kind, arg) {
     if (!wasIdle && s.queue[0]) fetchDirect(s.queue[0]);   // 바로 다음 곡이면 미리 받아둠
     const head = wasIdle ? `⏳ ${label(tracks[0])} — ${bi('불러오는 중', '読み込み中').replace('\n', ' ')}` : `➕ ${label(tracks[0])} — ${bi(`대기 ${s.queue.length - tracks.length + 1}번`, `${s.queue.length - tracks.length + 1}番目`).replace('\n', ' ')}`;
     const more = tracks.length > 1 ? `\n${bi(`외 ${tracks.length - 1}곡 추가`, `ほか${tracks.length - 1}曲追加`)}` : '';
-    const sent = await m.reply({ content: head + more + (tooLong ? `\n-# ${tooLong}곡은 너무 길어서 뺌 / ${tooLong}曲は長すぎて除外` : ''), allowedMentions: { parse: [] } }).catch(() => null);
-    if (wasIdle) {   // MUSIC_SYNC: 답장 먼저 → 소리 나오면 그 답장을 '🎵'로 바꿈 (more 줄은 유지)
-      if (sent) tracks[0].msg = { edit: ({ content, ...rest }) => sent.edit({ content: content + more, ...rest }) };
+    const sent = await m.reply({ content: head + more + via + (tooLong ? `\n-# ${tooLong}곡은 너무 길어서 뺌 / ${tooLong}曲は長すぎて除外` : ''), allowedMentions: { parse: [] } }).catch(() => null);
+    if (wasIdle) {   // MUSIC_SYNC: 답장 먼저 → 소리 나오면 그 답장을 '🎵'로 바꿈 (more·via 줄은 유지)
+      if (sent) tracks[0].msg = { edit: ({ content, ...rest }) => sent.edit({ content: content + more + via, ...rest }) };
       playNext(g);
     }
     return sent;
@@ -459,4 +525,4 @@ module.exports = function (client) {
   setTimeout(updateYtdlp, 60e3);
   setInterval(updateYtdlp, 24 * 3600e3);
 };
-module.exports._test = { resolveTracks, isPlaylistUrl, isYoutubeUrl, toYoutube, errHint, fmt, states, getState, playNext, clear };
+module.exports._test = { resolveTracks, isPlaylistUrl, isYoutubeUrl, toYoutube, svcOf, songQuery, cleanQuery, isDirectSite, errHint, fmt, states, getState, playNext, clear };
