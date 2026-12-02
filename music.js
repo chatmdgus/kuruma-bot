@@ -18,7 +18,9 @@ const BIN = path.join(os.homedir(), 'bin');
 const YTDLP = process.env.YTDLP_PATH || path.join(BIN, 'yt-dlp');
 const DENO = process.env.DENO_PATH || path.join(BIN, 'deno');
 const COOKIES = process.env.YTDLP_COOKIES || '';
-const VOLUME = Number(process.env.MUSIC_VOLUME || 0.2);
+// MUSIC_VOLSCALE: !볼륨 100 = 실제 배율 VOL_MAX(기본 0.02). 예전 '!볼륨 1'(0.01)이 이제 '!볼륨 50'. 더 크게 하고 싶으면 .env MUSIC_VOL_MAX
+const VOL_MAX = Number(process.env.MUSIC_VOL_MAX || 0.02);
+const VOLUME = Math.min(Number(process.env.MUSIC_VOLUME || VOL_MAX / 2), VOL_MAX);
 // MUSIC_VOL: !볼륨 으로 바꾼 값 (서버별, 재시작해도 유지)
 const VOL_FILE = path.join(os.homedir(), '.kuruma-music.json');
 let volSaved = {};
@@ -244,7 +246,7 @@ const label = (t) => `**${t.title.replace(/([*_`~|])/g, '\\$1').slice(0, 90)}** 
 function getState(guildId) {
   if (states.has(guildId)) return states.get(guildId);
   const player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause } });
-  const st = { player, queue: [], current: null, proc: null, text: null, fails: 0, seek: 0, volume: volSaved[guildId] ?? VOLUME };
+  const st = { player, queue: [], current: null, proc: null, text: null, fails: 0, seek: 0, volume: Math.min(volSaved[guildId] ?? VOLUME, VOL_MAX) };
   player.on(AudioPlayerStatus.Idle, (old) => {
     const played = old?.resource?.playbackDuration || 0;
     const t = st.current;
@@ -435,12 +437,12 @@ async function handle(m, kind, arg) {
   }
 
   if (kind === 'volume') {   // MUSIC_VOL: !볼륨 / !볼륨 30 (1~100)
-    const cur = Math.round((st?.volume ?? volSaved[g] ?? VOLUME) * 100);
+    const cur = Math.round((Math.min(st?.volume ?? volSaved[g] ?? VOLUME, VOL_MAX) / VOL_MAX) * 100);
     if (!arg) return m.reply(bi(`🔊 지금 볼륨 ${cur} (바꾸기: \`!볼륨 1~100\`)`, `🔊 今の音量 ${cur}（変更: \`!音量 1~100\`）`));
     const n = Number(String(arg).replace(/[%％]/g, '').normalize('NFKC'));
     if (!Number.isFinite(n) || n < 1 || n > 100) return m.reply(bi('`!볼륨 1~100` 숫자로 써줘', '`!音量 1~100` の数字で'));
     if (st?.current && !sameVc()) return m.reply(bi('같은 음성 채널에 있어야 함', '同じボイスチャンネルにいる必要がある'));
-    const v = Math.round(n) / 100;
+    const v = (Math.round(n) / 100) * VOL_MAX;
     volSaved[g] = v; saveVol();
     if (st) st.volume = v;
     const paused = st?.player.state.status === AudioPlayerStatus.Paused;
