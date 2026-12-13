@@ -1,7 +1,7 @@
 'use strict';
 // voice-tr.js — 음성 채팅 실시간 통역 (VOICE_TR, 시험판)
 // `!통역` 켠 사람 목소리만 사람별로 따로 받아서 → 말이 끊기면(0.7초 무음) 그 구간만 음성 인식(OpenAI) → 번역(translate-rules) → 음성 채널 채팅에 자막.
-// 자막은 통역 중에만 생기는 전용 채널(VTR_CH)에 올림 — 그 음성 채널에 있는 사람만 보이고, 들어오면 보이고 나가면 안 보임, 통역 끝나면 채널 삭제.
+// 자막은 음성 채널에 딸린 채팅에 알림 없이 올리고 VTR_KEEP_HOURS(기본 5)시간 뒤 자동 삭제 (VTR_VCCHAT).
 // 녹음은 저장 안 함(메모리에서 바로 보내고 버림). 음성 연결은 tts.js와 같이 씀(봇은 서버당 음성 채널 하나).
 // .env: VTR_USERS(쓸 수 있는 사람 ID 쉼표, `all`이면 누구나, 기본 BOT_OWNER_ID), VTR_MODEL(기본 gpt-4o-mini-transcribe),
 //       VTR_PRICE_MIN(분당 $, 기본 0.003), VTR_BUDGET_YEN(월 한도, 기본 300), VTR_MIN_RMS(이보다 작은 소리는 버림, 기본 150)
@@ -9,7 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { EndBehaviorType, VoiceConnectionStatus, entersState } = require('@discordjs/voice');
-const { escapeMarkdown, ChannelType, PermissionFlagsBits: PF, OverwriteType, MessageFlags } = require('discord.js');
+const { escapeMarkdown, MessageFlags } = require('discord.js');
 let OpusScript = null;
 try { OpusScript = require('opusscript'); } catch {}
 
@@ -19,7 +19,6 @@ const STATUS = ['상태', 'status', '状態'];
 const ALL = ['전체', '전원', '다', 'all', '全員', 'みんな'];
 const TEST_CH = () => process.env.TR_TEST_CHANNEL || '1561588267520892948';
 const SUB_TOPIC = 'VOICE_TR 음성 통역 자막 — 통역 끝나면 자동으로 삭제됨 / 通訳が終わると自動で削除されます';
-const VIEW = { ViewChannel: true, ReadMessageHistory: true, SendMessages: false, AddReactions: true };
 const SILENCE_MS = 700;     // 이만큼 소리가 안 오면 한 마디 끝
 const MAX_MS = 20000;       // 길게 말해도 20초마다 끊어서 보냄
 const MIN_MS = 500;         // 이보다 짧은 소리(기침·클릭)는 버림
@@ -95,25 +94,39 @@ module.exports = function voiceTr(client, { tRules, tts }) {
   const sessions = new Map();   // guildId → { channelId, conn, users: Map, joinedByUs, onState }
 
   const vcOf = (s) => client.channels.cache.get(s.channelId);
-  const send = (ch, content) => ch?.send({ content, allowedMentions: { parse: [] }, flags: MessageFlags.SuppressNotifications }).catch((e) => console.error('[vtr] 보내기 실패:', e.message));
-  const post = (s, content) => send(s.subCh || vcOf(s), content);     // 자막: 전용 채널 (못 만들었으면 음성 채널 채팅)
-  const notice = (s, content) => send(vcOf(s), content);              // 끝났다는 안내: 음성 채널 채팅 (전용 채널은 지워지니까)
-
-  // VTR_CH: 지금 음성 채널에 있는 사람만 보이는 자막 채널
-  async function makeSubChannel(vc) {
-    const g = vc.guild;
-    const people = vc.members.filter((m) => !m.user.bot);
-    return g.channels.create({
-      name: `🎙️통역-${vc.name}`.slice(0, 90), type: ChannelType.GuildText, parent: vc.parentId || undefined, topic: SUB_TOPIC,
-      reason: '음성 통역 자막 (VOICE_TR)',
-      permissionOverwrites: [
-        { id: g.roles.everyone.id, deny: [PF.ViewChannel] },
-        { id: client.user.id, type: OverwriteType.Member, allow: [PF.ViewChannel, PF.SendMessages, PF.ReadMessageHistory, PF.EmbedLinks] },
-        ...people.map((m) => ({ id: m.id, type: OverwriteType.Member, allow: [PF.ViewChannel, PF.ReadMessageHistory, PF.AddReactions], deny: [PF.SendMessages] })),
-      ],
-    });
+  // VTR_VCCHAT: 자막은 음성 채널에 딸린 채팅에 (알림 없이), KEEP_H 시간 뒤 자동 삭제 (재시작해도 ~/.kuruma-vtr-msgs.json으로 이어서)
+  const KEEP_MS = () => +(process.env.VTR_KEEP_HOURS || 5) * 3600e3;
+  const MSG_FILE = path.join(os.homedir(), '.kuruma-vtr-msgs.json');
+  let expiring = [];
+  try { expiring = JSON.parse(fs.readFileSync(MSG_FILE, 'utf8')); } catch {}
+  const saveExp = () => { try { fs.writeFileSync(MSG_FILE, JSON.stringify(expiring)); } catch {} };
+  async function sweep() {
+    const now = Date.now();
+    const due = expiring.filter((x) => x.t <= now);
+    if (!due.length) return;
+    expiring = expiring.filter((x) => x.t > now); saveExp();
+    const byCh = new Map();
+    for (const x of due) byCh.set(x.c, [...(byCh.get(x.c) || []), x.m]);
+    for (const [cid, ids] of byCh) {
+      const ch = await client.channels.fetch(cid).catch(() => null);
+      if (!ch) continue;
+      for (let k = 0; k < ids.length; k += 100) {
+        const part = ids.slice(k, k + 100);
+        if (part.length === 1) await ch.messages.delete(part[0]).catch(() => {});
+        else await ch.bulkDelete(part, true).catch((e) => console.error('[vtr] 자막 지우기 실패:', e.message));
+      }
+    }
   }
-  // 재시작·오류로 남은 자막 채널 정리
+  client.once('clientReady', () => { sweep(); setInterval(sweep, 10 * 60e3).unref?.(); });
+  const send = async (ch, content) => {
+    const msg = await ch?.send({ content, allowedMentions: { parse: [] }, flags: MessageFlags.SuppressNotifications }).catch((e) => console.error('[vtr] 보내기 실패:', e.message));
+    if (msg) { expiring.push({ c: msg.channelId, m: msg.id, t: Date.now() + KEEP_MS() }); saveExp(); }
+    return msg;
+  };
+  const post = (s, content) => send(s.outCh || vcOf(s), content);   // 자막: 음성 채널 채팅 (테스트 채널에서 켰으면 거기)
+  const notice = (s, content) => send(vcOf(s), content);             // 시작·끝 안내는 늘 음성 채널 채팅
+
+  // 예전(VTR_CH) 전용 자막 채널이 남아 있으면 정리
   client.once('clientReady', async () => {
     const g = client.guilds.cache.get(process.env.HOME_GUILD); if (!g) return;
     const chs = await g.channels.fetch().catch(() => null);
@@ -200,7 +213,6 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     for (const id of [...s.users.keys()]) removeUser(s, id);
     s.conn.off('stateChange', s.onState);
     if (msg) await notice(s, msg);
-    if (s.subCh && !s.keepCh) s.subCh.delete('음성 통역 끝').catch((e) => console.error('[vtr] 자막 채널 삭제 실패:', e.message));
     const c = s.conn;
     if (c.state.status === VoiceConnectionStatus.Destroyed) return;
     if (c.receiver.subscriptions.size > 0) return;            // 빙의가 아직 받는 중이면 그대로
@@ -221,18 +233,14 @@ module.exports = function voiceTr(client, { tRules, tts }) {
       conn.rejoin({ channelId: vc.id, selfDeaf: false, selfMute: false });
       await entersState(conn, VoiceConnectionStatus.Ready, 15000).catch(() => {});
     }
-    const s = { guildId: m.guild.id, guild: m.guild, channelId: vc.id, conn, users: new Map(), joinedByUs: !had, all: false, excluded: new Set(), subCh: null };
+    const s = { guildId: m.guild.id, guild: m.guild, channelId: vc.id, conn, users: new Map(), joinedByUs: !had, all: false, excluded: new Set(), outCh: out || null };
     s.onState = (_o, n) => { if (n.status === VoiceConnectionStatus.Destroyed) endSession(s.guildId, null); };
     conn.on('stateChange', s.onState);
     sessions.set(m.guild.id, s);
-    if (out) { s.subCh = out; s.keepCh = true; return s; }   // VTR_TEST: 테스트 채널로 보낼 땐 채널 안 만듦
-    s.subCh = await makeSubChannel(vc).catch((e) => { console.error('[vtr] 자막 채널 못 만듦:', e.message); return null; });
-    if (!sessions.has(m.guild.id)) { s.subCh?.delete().catch(() => {}); return null; }   // 만드는 사이에 끝났으면
-    await post(s, [
-      `🎙️ **음성 통역 시작 (시험판)** — <#${vc.id}>에 있는 사람만 이 채널이 보임. 녹음은 저장 안 함, 통역 끝나면 이 채널은 삭제됨`,
-      `-# 🎙️ 音声通訳スタート（テスト版）— <#${vc.id}> にいる人だけこのチャンネルが見えます。録音は保存せず、通訳が終わるとこのチャンネルは削除されます`,
+    await notice(s, [
+      `🎙️ **음성 통역 시작 (시험판)** — 자막은 ${out ? `<#${out.id}>` : '여기'}에 올라오고 ${+(process.env.VTR_KEEP_HOURS || 5)}시간 뒤 지워짐. 녹음은 저장 안 함`,
+      `-# 🎙️ 音声通訳スタート（テスト版）— 字幕は${out ? `<#${out.id}>` : 'ここ'}に流れて${+(process.env.VTR_KEEP_HOURS || 5)}時間後に消えます。録音は保存しません`,
     ].join('\n'));
-    if (!s.subCh) await notice(s, '⚠️ 자막 채널을 못 만들어서(채널 관리 권한?) 여기 음성 채널 채팅에 올림');
     return s;
   }
 
@@ -284,24 +292,20 @@ module.exports = function voiceTr(client, { tRules, tts }) {
         addEveryone(s);
       } else addUser(s, m.author.id);
       await m.react('🎙️').catch(() => {});
-      if (s.subCh && m.channel.id !== s.subCh.id) await m.reply({ content: `자막은 여기 / 字幕はこちら → <#${s.subCh.id}>`, allowedMentions: { parse: [] } }).catch(() => {});
       return;
     } catch (e) { console.error('[vtr] 명령 처리 실패:', e.message); }
   });
 
-  // 들어온 사람은 자막 채널이 보이게(전원 모드면 목소리도 받기), 나간 사람은 안 보이게·안 받기
+  // 전원 모드면 들어온 사람 목소리도 받기, 나간 사람은 안 받기
   client.on('voiceStateUpdate', (o, n) => {
     const s = sessions.get(o.guild.id);
     if (!s || o.channelId === n.channelId) return;
     const member = n.member || o.member;
     if (member?.user.bot) return;
-    const own = !s.keepCh;   // 테스트 채널은 권한 안 건드림
     if (n.channelId === s.channelId) {
-      if (own) s.subCh?.permissionOverwrites.create(member.id, VIEW, { type: OverwriteType.Member, reason: '음성 통역 채널 입장' }).catch((e) => console.error('[vtr] 권한 추가 실패:', e.message));
       if (s.all && !s.excluded.has(member.id) && !s.users.has(member.id)) addUser(s, member.id);
     }
     if (o.channelId !== s.channelId) return;
-    if (own) s.subCh?.permissionOverwrites.delete(o.id, '음성 통역 채널 퇴장').catch(() => {});
     if (!s.users.has(o.id)) return;
     removeUser(s, o.id);
     if (!s.users.size && !s.all) endSession(s.guildId, '🔇 켠 사람이 다 나가서 음성 통역 끝 / 全員抜けたので音声通訳終了');
