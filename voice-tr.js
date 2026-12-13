@@ -40,7 +40,7 @@ const usedYen = () => use().usd * YEN();
 const lat = [];   // 최근 지연(말 끝 → 자막) 기록, 상태 보기용
 
 // 음성 인식 결과로 자주 나오는 헛소리(무음·잡음일 때)
-const HALLU = /시청해\s*주셔서|구독과\s*좋아요|구독\s*부탁|MBC\s*뉴스|ご視聴ありがとう|チャンネル登録|^[.。…\s]*$/;
+const HALLU = /자막\s*(제공|by)|字幕(提供|作成|by)|시청해\s*주셔서|구독과\s*좋아요|구독\s*부탁|MBC\s*뉴스|ご視聴ありがとう|チャンネル登録|^[.。…\s]*$/;
 
 // VTR_OGG: 받은 Opus 패킷을 풀지 않고 그대로 Ogg 파일로 묶어서 보냄.
 // (예전엔 opusscript로 풀었는데, 이상한 패킷 하나에 wasm이 assert로 죽으면 그 뒤로 전부 못 풀었음)
@@ -80,20 +80,26 @@ function toOgg(packets) {
   return { ogg: Buffer.concat(pages), ms: granule / 48, voicedMs: voiced / 48 };
 }
 
-async function stt(audio, prompt, language) {
+// VTR_GROQ: .env GROQ_API_KEY 있으면 음성 인식은 Groq 무료(whisper-large-v3-turbo). 무료 한도: 분당 20번·하루 2000번·시간당 음성 2시간
+// 한도에 걸리면 VTR_FALLBACK_OPENAI=1일 때만 OpenAI(유료)로, 아니면 그 말은 건너뜀. VTR_STT=openai면 Groq 안 씀
+const useGroq = () => !!process.env.GROQ_API_KEY && process.env.VTR_STT !== 'openai';
+const GROQ_MODEL = () => process.env.VTR_GROQ_MODEL || 'whisper-large-v3-turbo';
+const GROQ_RPM = 19, GROQ_RPD = 1950;
+async function stt(audio, prompt, language, provider = 'openai') {
+  const groq = provider === 'groq';
   const fd = new FormData();
   fd.append('file', new Blob([audio], { type: 'audio/ogg' }), 'speech.ogg');
-  fd.append('model', MODEL());
+  fd.append('model', groq ? GROQ_MODEL() : MODEL());
   fd.append('response_format', 'json');
   if (prompt) fd.append('prompt', prompt);
   if (language) fd.append('language', language);   // VTR_ACC: 참가자 이름·직전 대화를 알려줘서 이름·문맥 인식 개선
   const ac = new AbortController();
   const t = setTimeout(() => ac.abort(), 20000);
   try {
-    const r = await fetch('https://api.openai.com/v1/audio/transcriptions', {
-      method: 'POST', headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}` }, body: fd, signal: ac.signal,
+    const r = await fetch(groq ? 'https://api.groq.com/openai/v1/audio/transcriptions' : 'https://api.openai.com/v1/audio/transcriptions', {
+      method: 'POST', headers: { Authorization: `Bearer ${groq ? process.env.GROQ_API_KEY : process.env.OPENAI_API_KEY}` }, body: fd, signal: ac.signal,
     });
-    if (!r.ok) throw new Error(`STT HTTP ${r.status} ${(await r.text().catch(() => '')).slice(0, 150)}`);
+    if (!r.ok) { const e = new Error(`STT(${provider}) HTTP ${r.status} ${(await r.text().catch(() => '')).slice(0, 150)}`); e.status = r.status; throw e; }
     return String((await r.json()).text || '').trim();
   } finally { clearTimeout(t); }
 }
@@ -164,28 +170,56 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     const st = use(); st.sec += ms / 1000; st.usd += c; st.calls++; saveUsage();
     const L = tRules.llmShared?.state?.(); if (L) { L.total = (L.total || 0) + c; tRules.llmShared.save(); }
   }
+  // Groq 무료 한도 세기 (분당·하루)
+  const groqHits = [];
+  function groqFree() {
+    const now = Date.now(); while (groqHits.length && now - groqHits[0] > 60e3) groqHits.shift();
+    const st = use(), day = new Date(now + 9 * 3600e3).toISOString().slice(0, 10);
+    if (st.groqDay !== day) { st.groqDay = day; st.groqN = 0; }
+    return groqHits.length < GROQ_RPM && st.groqN < GROQ_RPD;
+  }
+  function groqCount(ms) { groqHits.push(Date.now()); const st = use(); st.groqN = (st.groqN || 0) + 1; st.groqSec = (st.groqSec || 0) + ms / 1000; st.sec += ms / 1000; st.calls++; saveUsage(); }
+  const canOpenAI = () => !!process.env.OPENAI_API_KEY && (!useGroq() || process.env.VTR_FALLBACK_OPENAI === '1') && usedYen() < BUDGET();
+  let skipLogAt = 0;
+  // 이번 말을 어디로 보낼지: Groq(무료) → (허용 시) OpenAI → 없으면 null(건너뜀)
+  function pickProvider() {
+    if (useGroq() && groqFree()) return 'groq';
+    if (canOpenAI()) return 'openai';
+    if (Date.now() - skipLogAt > 60e3) { skipLogAt = Date.now(); console.log('[vtr] Groq 무료 한도(분당/하루) 걸림 → 이번 말은 건너뜀'); }
+    return null;
+  }
+  async function sttAny(wav, prompt, lang, ms) {
+    let prov = pickProvider(); if (!prov) return null;
+    try {
+      const t = await stt(wav, prompt, lang, prov);
+      prov === 'groq' ? groqCount(ms) : charge(ms);
+      return t;
+    } catch (e) {
+      if (prov === 'groq' && e.status === 429) { groqHits.push(...Array(GROQ_RPM).fill(Date.now())); if (canOpenAI()) { const t = await stt(wav, prompt, lang, 'openai'); charge(ms); return t; } return null; }
+      throw e;
+    }
+  }
   const creditLeft = () => Math.max(0, +(process.env.LLM_CREDIT_USD || 5) - (tRules.llmShared?.state?.().total || 0));
 
   async function handle(s, userId, packets, endAt) {
     const { ogg: wav, ms, voicedMs } = toOgg(packets);
     if (voicedMs < MIN_MS) { use().skipped++; return; }
-    if (usedYen() >= BUDGET()) {
+    if (!useGroq() && usedYen() >= BUDGET()) {
       return endSession(s.guildId, `💸 이번 달 음성 통역 한도(${BUDGET()}엔)를 다 써서 멈춤\n-# 今月の音声通訳の上限に達したので停止します`);
     }
-    const st = use(); charge(ms);
     const t0 = Date.now();
     let text;
     const prompt = '';   // VTR_NOPROMPT: 프롬프트(이름·직전 대화)를 주면 무음·잡음일 때 프롬프트를 그대로 읊어서 뺌
-    try { text = await stt(wav, prompt); } catch (e) { console.error('[vtr] 음성 인식 실패:', e.message); return; }
+    try { text = await sttAny(wav, prompt, undefined, ms); } catch (e) { console.error('[vtr] 음성 인식 실패:', e.message); return; }
+    if (text == null) return;
     const t1 = Date.now();
     // VTR_KOJA: 한국어·일본어만. 다른 언어로 나오면(짧은 말을 체코어·중국어 등으로 착각) 그 사람 언어로 고정해서 한 번 더
     const isKoJa = (t) => /[가-힣ぁ-んァ-ヶ]/.test(t);
     if (text && !isKoJa(text)) {
       const lang = langOf(s, userId);
-      const again = await stt(wav, prompt, lang).catch(() => '');
+      const again = await sttAny(wav, prompt, lang, ms).catch(() => '');
       console.log(`[vtr] 한국어·일본어 아님 → ${lang}로 다시 인식`);
-      text = isKoJa(again) ? again : '';
-      charge(ms);
+      text = isKoJa(again || '') ? again : '';
     }
     if (!text || HALLU.test(text)) return;
     const ko = (text.match(/[가-힣]/g) || []).length, ja = (text.match(/[ぁ-んァ-ヶ]/g) || []).length;
@@ -224,11 +258,13 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     cap.onClose = () => {   // 패킷 해석 실패하면 라이브러리가 스트림을 닫음 → 다시 구독
       if (cap.gone || !sessions.has(s.guildId)) return;
       const now = Date.now(); cap.closes = cap.closes.filter((t) => now - t < 10000);
-      if (cap.closes.length >= 5) { console.error('[vtr] 음성 구독이 계속 닫힘, 이 사람은 멈춤'); return removeUser(s, userId); }
+      // VTR_KEEP: 예전엔 10초에 5번 닫히면 그 사람을 빼버려서 통역이 조용히 끊겼음 → 포기하지 않고 쉬었다가 다시
+      if (cap.closes.length >= 5) { console.error('[vtr] 음성 구독이 계속 닫힘 → 5초 뒤 다시'); cap.closes = []; return setTimeout(subscribe, 5000); }
       cap.closes.push(now); setTimeout(subscribe, 300);
     };
     const subscribe = () => {
       if (cap.gone || s.conn.state.status === VoiceConnectionStatus.Destroyed) return;
+      if (cap.stream && !cap.stream.destroyed && s.conn.receiver.subscriptions.get(userId) === cap.stream) return;   // 이미 살아 있음
       const existing = s.conn.receiver.subscriptions.get(userId);   // 빙의가 이미 이 사람을 받고 있으면 같이 씀
       cap.own = !existing;
       cap.stream = existing || s.conn.receiver.subscribe(userId, { end: { behavior: EndBehaviorType.Manual } });
@@ -236,8 +272,33 @@ module.exports = function voiceTr(client, { tRules, tts }) {
       cap.stream.on('error', () => {});
       cap.stream.once('close', cap.onClose);
     };
+    cap.subscribe = subscribe;
     s.users.set(userId, cap);
     subscribe();
+  }
+
+  tts.hooks.onManualLeave = (gid) => { if (sessions.has(gid)) endSession(gid, '🔇 음성 통역 끝 / 音声通訳終了'); };
+
+  // 말하기 시작했는데 구독 스트림이 죽어 있으면 다시 구독 (안전망)
+  function watchSpeaking(s) {
+    s.onSpeak = (id) => { const cap = s.users.get(id); if (cap && (!cap.stream || cap.stream.destroyed)) { console.log('[vtr] 죽은 구독 발견 → 다시 구독'); cap.subscribe(); } };
+    s.conn.receiver.speaking.on('start', s.onSpeak);
+  }
+
+  // VTR_REVIVE: 음성 연결이 끊기면(디스코드 쪽 재연결·서버 이동 등) 통역을 조용히 끝내지 말고 다시 들어감
+  async function revive(s) {
+    const now = Date.now(); s.revives = (s.revives || []).filter((t) => now - t < 10 * 60e3);
+    const vc = vcOf(s);
+    const humans = [...(vc?.members.values() || [])].filter((x) => !x.user.bot).length;
+    if (!humans || s.revives.length >= 3) return endSession(s.guildId, '⚠️ 음성 연결이 끊겨서 통역 끝 — 다시 `!통역` / 接続が切れたので通訳終了 — もう一度 `!通訳`');
+    s.revives.push(now);
+    console.log('[vtr] 음성 연결 끊김 → 다시 들어감');
+    let conn;
+    try { conn = await tts.ensureConnection(vc, { subscribe: false }); } catch (e) { return endSession(s.guildId, `⚠️ 음성 연결이 끊겨서 통역 끝 (${e.message}) — 다시 \`!통역\``); }
+    if (conn.joinConfig.selfDeaf) { conn.rejoin({ channelId: vc.id, selfDeaf: false, selfMute: false }); await entersState(conn, VoiceConnectionStatus.Ready, 15000).catch(() => {}); }
+    if (!sessions.has(s.guildId)) return;
+    s.conn = conn; conn.on('stateChange', s.onState); watchSpeaking(s);
+    for (const [id, cap] of s.users) { cap.stream = null; cap.closes = []; cap.subscribe(); }
   }
 
   function removeUser(s, userId) {
@@ -257,6 +318,7 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     sessions.delete(guildId);
     for (const id of [...s.users.keys()]) removeUser(s, id);
     s.conn.off('stateChange', s.onState);
+    if (s.onSpeak) s.conn.receiver.speaking.off('start', s.onSpeak);
     if (msg) await notice(s, msg);
     const c = s.conn;
     if (c.state.status === VoiceConnectionStatus.Destroyed) return;
@@ -279,8 +341,13 @@ module.exports = function voiceTr(client, { tRules, tts }) {
       await entersState(conn, VoiceConnectionStatus.Ready, 15000).catch(() => {});
     }
     const s = { guildId: m.guild.id, guild: m.guild, channelId: vc.id, conn, users: new Map(), joinedByUs: !had, all: false, excluded: new Set(), outCh: out || null };
-    s.onState = (_o, n) => { if (n.status === VoiceConnectionStatus.Destroyed) endSession(s.guildId, null); };
+    s.onState = (_o, n) => {
+      if (n.status !== VoiceConnectionStatus.Destroyed || sessions.get(s.guildId) !== s) return;
+      s.conn.off('stateChange', s.onState); if (s.onSpeak) s.conn.receiver.speaking.off('start', s.onSpeak);
+      setTimeout(() => sessions.get(s.guildId) === s && revive(s).catch((e) => console.error('[vtr] 다시 들어가기 실패:', e.message)), 1500);
+    };
     conn.on('stateChange', s.onState);
+    watchSpeaking(s);
     sessions.set(m.guild.id, s);
     await notice(s, [
       `🎙️ **음성 통역 시작 (시험판)** — 자막은 ${out ? `<#${out.id}>` : '여기'}에 올라오고 ${+(process.env.VTR_KEEP_HOURS || 5)}시간 뒤 지워짐. 녹음은 저장 안 함`,
@@ -303,7 +370,7 @@ module.exports = function voiceTr(client, { tRules, tts }) {
       let s = sessions.get(m.guild.id);
       if (STATUS.includes(a)) {
         const st = use(); const avg = lat.length ? (lat.reduce((x, y) => x + y, 0) / lat.length / 1000).toFixed(1) : '-';
-        return m.reply({ allowedMentions: { parse: [] }, content: `🎙️ ${s ? `<#${s.channelId}>에서 통역 중 (${s.all ? '전원, ' : ''}${s.users.size}명)` : '통역 꺼짐'}\n이번 달 ${(st.sec / 60).toFixed(1)}분 · ${st.calls}번 · 약 ${usedYen().toFixed(0)}엔 / 한도 ${BUDGET()}엔 · 평균 지연 ${avg}초\nOpenAI 남은 크레딧 약 $${creditLeft().toFixed(2)} (번역 GPT와 같이 씀) → 음성 인식만으로 약 ${Math.floor(creditLeft() / PRICE_MIN() / 60)}시간 분량` });
+        return m.reply({ allowedMentions: { parse: [] }, content: `🎙️ ${s ? `<#${s.channelId}>에서 통역 중 (${s.all ? '전원, ' : ''}${s.users.size}명)` : '통역 꺼짐'}\n이번 달 ${(st.sec / 60).toFixed(1)}분 · ${st.calls}번 · 약 ${usedYen().toFixed(0)}엔 / 한도 ${BUDGET()}엔 · 평균 지연 ${avg}초\n음성 인식: ${useGroq() ? `Groq 무료 (오늘 ${st.groqDay === new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10) ? st.groqN || 0 : 0}/${GROQ_RPD}번${process.env.VTR_FALLBACK_OPENAI === '1' ? ', 한도 넘으면 OpenAI' : ''})` : 'OpenAI 유료'} · OpenAI 남은 크레딧 약 $${creditLeft().toFixed(2)}` });
       }
       // 전원 모드에선 누구나 자기만 빼기/다시 넣기 가능
       if (s?.all && !ALL.includes(a) && !OFF.includes(a) && m.member?.voice?.channelId === s.channelId) {

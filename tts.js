@@ -35,7 +35,7 @@ function cleanTextOrig(text) {
 
 const states = new Map();
 // MUSIC: music.js가 채우는 연결 고리 (노래와 음성 연결을 같이 씀)
-const hooks = { busyIn: null, onIdle: null, onLeave: null };
+const hooks = { busyIn: null, onIdle: null, onLeave: null, onManualLeave: null };
 const isPlaying = (guildId) => !!states.get(guildId)?.playing;
 function getState(guildId) {
   if (!states.has(guildId)) {
@@ -110,7 +110,14 @@ async function ensureConnection(voiceChannel, opts = {}) {
       states.delete(guildId);
       throw e;
     }
-    conn.on(VoiceConnectionStatus.Disconnected, () => { try { conn.destroy(); } catch {} states.delete(guildId); hooks.onLeave?.(guildId); });
+    // VOICE_RECONNECT: 끊겨도 바로 부수지 말고 5초 안에 다시 붙는지 봄 (디스코드 음성 서버 이동·잠깐 끊김은 저절로 다시 붙음)
+    conn.on(VoiceConnectionStatus.Disconnected, async () => {
+      try {
+        await Promise.race([entersState(conn, VoiceConnectionStatus.Signalling, 5000), entersState(conn, VoiceConnectionStatus.Connecting, 5000)]);
+      } catch {
+        try { conn.destroy(); } catch {} states.delete(guildId); hooks.onLeave?.(guildId);
+      }
+    });
   }
   if (opts.subscribe !== false) conn.subscribe(getState(guildId).player);
   return conn;
@@ -134,6 +141,7 @@ async function handleTtsMessage(message) {
 }
 
 function leaveVoice(guildId) {
+  hooks.onManualLeave?.(guildId);   // VTR_REVIVE: 일부러 나가는 거면(!나가·빈 채널) 음성 통역도 다시 들어가지 않게 끝냄
   const conn = getVoiceConnection(guildId);
   if (conn) conn.destroy();
   states.delete(guildId);
