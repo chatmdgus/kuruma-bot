@@ -237,7 +237,7 @@ module.exports = function (client) {
   client.once('clientReady', () => {
     // 처음 켤 때는 지금까지 지난 돌파는 축하 안 함
     if (st.milestone == null) {
-      let n = 0; for (const g of client.guilds.cache.values()) n = Math.max(n, g.memberCount);
+      let n = 0; for (const g of client.guilds.cache.values()) if (!process.env.HOME_GUILD || g.id === process.env.HOME_GUILD) n = Math.max(n, g.memberCount);
       let k = n; while (k > 0 && !isMilestone(k)) k--;
       st.milestone = k; save();
     }

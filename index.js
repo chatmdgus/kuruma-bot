@@ -1,4 +1,6 @@
 require("dotenv").config();
+// TR_GUILDS: 우리 서버(HOME_GUILD) 말고 다른 서버에선 번역만 (지정한 채널만). 다른 기능·이벤트는 우리 서버에서만 돌게 함
+process.env.HOME_GUILD = process.env.HOME_GUILD || "1538865836322988135";
 const fs = require("fs");
 const { Client, GatewayIntentBits, Partials } = require("discord.js");
 const tts = require("./tts");
@@ -800,9 +802,11 @@ async function trCatchup() {
   const skip = new Set([...CLIP_ONLY_CHANNELS, ...BOOTH_ONLY_CHANNELS, ...TTS_CHANNELS, process.env.TR_TEST_CHANNEL]);
   let done = 0;
   for (const g of client.guilds.cache.values()) {
+    const home = g.id === process.env.HOME_GUILD;
     for (const ch of g.channels.cache.values()) {
       if (!ch.isTextBased?.() || ch.isVoiceBased?.() || skip.has(ch.id)) continue;
-      if (TRANSLATE_CHANNELS.length > 0 && !TRANSLATE_CHANNELS.includes(ch.id)) continue;
+      if (!home && !trgChannels(g.id).includes(ch.id)) continue;   // TR_GUILDS
+      if (home && TRANSLATE_CHANNELS.length > 0 && !TRANSLATE_CHANNELS.includes(ch.id)) continue;
       if (!ch.viewable || ch.lastMessageId == null || BigInt(ch.lastMessageId) <= BigInt(after)) continue;
       const msgs = await ch.messages.fetch({ after, limit: 50 }).catch(() => null);
       if (!msgs?.size) continue;
@@ -838,13 +842,15 @@ require('./keep-mine');
 // ───────── 원문 삭제/수정 시 번역도 같이 삭제/수정 ─────────
 function subtext(t) { return String(t).split('\n').map((l) => (l.trim() ? `-# ${l}` : l)).join('\n'); }
 const TR_MAP = new Map();
-client.on('messageDelete', async (m) => {
+client.on('messageDelete', trOnDelete);
+async function trOnDelete(m) {
   const r = TR_MAP.get(m.id);
   if (!r) return;
   TR_MAP.delete(m.id);
   await r.hook.deleteMessage(r.id, r.threadId).catch((e) => console.error('[tr-sync] 삭제 실패', e.message));
-});
-client.on('messageUpdate', async (oldM, m) => {
+}
+client.on('messageUpdate', trOnUpdate);
+async function trOnUpdate(oldM, m) {
   const r = TR_MAP.get(m.id);
   if (!r) return;
   if (m.partial) m = await m.fetch().catch(() => null);
@@ -853,7 +859,59 @@ client.on('messageUpdate', async (oldM, m) => {
   if (!tl) return;
   const t = await translate(m.content, tl).catch(() => null);
   if (t) await r.hook.editMessage(r.id, { content: subtext(t), allowedMentions: { parse: [] }, ...(r.threadId ? { threadId: r.threadId } : {}) }).catch((e) => console.error('[tr-sync] 수정 실패', e.message));
-});
+}
+
+// ───────── TR_GUILDS: 다른 서버에선 번역만 ─────────
+//   그 서버 관리자(서버 관리 권한)나 차봇 주인이 번역할 채널에서 `!번역채널` (다시 치면 끔), `!번역채널 목록`
+//   목록은 ~/.kuruma-tr-guilds.json { 서버ID: [채널ID…] }. 단어장·GPT/DeepL 한도는 우리 서버와 같이 씀
+const TRG_FILE = require('path').join(require('os').homedir(), '.kuruma-tr-guilds.json');
+let trGuilds = {};
+try { trGuilds = JSON.parse(fs.readFileSync(TRG_FILE, 'utf8')); } catch {}
+const trgSave = () => { try { fs.writeFileSync(TRG_FILE, JSON.stringify(trGuilds)); } catch (e) { console.error('[tr-guilds] 저장 실패', e.message); } };
+const trgChannels = (gid) => trGuilds[gid] || [];
+const BOT_OWNER = process.env.BOT_OWNER_ID || '290464044630933525';
+function guildOfEvent(args) {
+  for (const a of args.slice(0, 2)) {
+    if (!a || typeof a !== 'object') continue;
+    const g = a.guildId ?? a.guild?.id ?? a.message?.guildId ?? a.d?.guild_id;
+    if (g) return String(g);
+  }
+  return null;
+}
+async function foreignMessage(m) {
+  try {
+    if (m.author?.bot || m.webhookId || !m.guild) return;
+    const content = (m.content || '').trim();
+    const trCh = m.channel.isThread?.() ? m.channel.parentId : m.channel.id;
+    const cmd = content.normalize('NFKC').match(/^!(번역채널|翻訳チャンネル)(?:\s+(목록|一覧|list))?$/i);
+    if (cmd) {
+      const ok = m.author.id === BOT_OWNER || m.member?.permissions?.has?.('ManageGuild');
+      if (!ok) return m.reply({ content: '서버 관리 권한이 있는 사람만 바꿀 수 있어요\n-# サーバー管理権限がある人だけ変更できます', allowedMentions: { repliedUser: false } }).catch(() => {});
+      const list = trgChannels(m.guild.id);
+      if (cmd[2]) return m.reply({ content: (list.length ? list.map((id) => `<#${id}>`).join(' ') : '없음') + '\n-# 翻訳チャンネル一覧', allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
+      const on = !list.includes(trCh);
+      trGuilds[m.guild.id] = on ? [...list, trCh] : list.filter((x) => x !== trCh);
+      trgSave();
+      console.log(`[tr-guilds] ${m.guild.name}: ${on ? '켬' : '끔'} (${trGuilds[m.guild.id].length}채널)`);
+      return m.reply({ content: on ? '✅ 이 채널 번역 켬\n-# このチャンネルの翻訳をオン' : '⏹️ 이 채널 번역 끔\n-# このチャンネルの翻訳をオフ', allowedMentions: { repliedUser: false } }).catch(() => {});
+    }
+    if (!content || content.startsWith('!') || !trgChannels(m.guild.id).includes(trCh)) return;
+    await tRules.noCompare(() => trPost(m, content));   // 비교 기록엔 안 남김
+  } catch (e) { console.error('[tr-guilds] 번역 실패', e.message); }
+}
+{
+  const HOME = process.env.HOME_GUILD;
+  const origEmit = client.emit.bind(client);
+  client.emit = (ev, ...args) => {
+    const g = guildOfEvent(args);
+    if (!g || g === HOME) return origEmit(ev, ...args);
+    // 다른 서버 이벤트: 번역 관련만 처리하고 나머지 기능(츳코미·인사·로그·모집 등)에는 안 넘김
+    if (ev === 'messageCreate') foreignMessage(args[0]);
+    else if (ev === 'messageDelete') trOnDelete(args[0]).catch(() => {});
+    else if (ev === 'messageUpdate') trOnUpdate(args[0], args[1]).catch(() => {});
+    return true;
+  };
+}
 require('./steam-picks')(client);
 
 // ───────── 파티: GAME_DB에 없는 게임은 스팀에서 자동 검색해서 링크/이미지 붙이기 ─────────

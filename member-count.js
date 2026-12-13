@@ -9,6 +9,7 @@ module.exports = function (client) {
   async function update(force = false) {
     const fixed = (process.env.MEMBER_COUNT_CHANNELS || '').split(',').map((s) => s.trim()).filter(Boolean);
     for (const g0 of client.guilds.cache.values()) {
+      if (process.env.HOME_GUILD && g0.id !== process.env.HOME_GUILD) continue;   // TR_GUILDS: 우리 서버만
       let count;
       try {
         const g = await client.guilds.fetch({ guild: g0.id, withCounts: true, force: true });
