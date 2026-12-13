@@ -167,9 +167,7 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     const st = use(); st.sec += ms / 1000; st.usd += (ms / 60000) * PRICE_MIN(); st.calls++; saveUsage();
     const t0 = Date.now();
     let text;
-    const names = [...(vcOf(s)?.members.values() || [])].filter((x) => !x.user.bot).map((x) => x.displayName).filter(Boolean).join(', ');
-    const recent = (s.recent || []).join(' / ').slice(-300);
-    const prompt = `한국어·일본어로 하는 친구들의 디스코드 잡담. 友達同士の韓国語・日本語の雑談。` + (names ? ` 참가자/参加者: ${names}.` : '') + (recent ? ` 직전 대화/直前の会話: ${recent}` : '');
+    const prompt = '';   // VTR_NOPROMPT: 프롬프트(이름·직전 대화)를 주면 무음·잡음일 때 프롬프트를 그대로 읊어서 뺌
     try { text = await stt(wav, prompt); } catch (e) { console.error('[vtr] 음성 인식 실패:', e.message); return; }
     const t1 = Date.now();
     // VTR_KOJA: 한국어·일본어만. 다른 언어로 나오면(짧은 말을 체코어·중국어 등으로 착각) 그 사람 언어로 고정해서 한 번 더
@@ -184,7 +182,7 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     if (!text || HALLU.test(text)) return;
     const ko = (text.match(/[가-힣]/g) || []).length, ja = (text.match(/[ぁ-んァ-ヶ]/g) || []).length;
     const ls = (s.langs ||= {})[userId] ||= { ko: 0, ja: 0 }; if (ko > ja) ls.ko++; else ls.ja++;
-    if (text.length >= 4 && prompt.includes(text.replace(/[.。]$/, ''))) return;   // 무음일 때 프롬프트를 그대로 읊는 경우
+    if (/참가자\/参加者|직전 대화\/直前の会話|친구들의 디스코드 잡담/.test(text)) return;   // 예전 프롬프트 읊기 방지(혹시 남아 있으면)
     const ctx = (s.recent || []).slice(-3).join('\n');
     s.recent = [...(s.recent || []), text].slice(-4);
     tRules.setContext?.(text, ctx);   // 번역도 직전 발화를 문맥으로
