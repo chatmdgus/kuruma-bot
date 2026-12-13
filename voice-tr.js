@@ -20,7 +20,7 @@ const TEST_CH = () => process.env.TR_TEST_CHANNEL || '1561588267520892948';
 const SUB_TOPIC = 'VOICE_TR 음성 통역 자막 — 통역 끝나면 자동으로 삭제됨 / 通訳が終わると自動で削除されます';
 const SILENCE_MS = +(process.env.VTR_SILENCE_MS || 1000);   // 이만큼 소리가 안 오면 한 마디 끝 (짧으면 문장 중간에 끊겨서 인식이 나빠짐)
 const MAX_MS = 20000;       // 길게 말해도 20초마다 끊어서 보냄
-const MIN_MS = 500;         // 이보다 짧은 소리(기침·클릭)는 버림
+const MIN_MS = 600;         // 이보다 짧은 소리(기침·클릭·숨소리)는 버림
 
 const owner = () => process.env.BOT_OWNER_ID || '290464044630933525';
 const allowed = (id) => { const l = (process.env.VTR_USERS || owner()).split(',').map((s) => s.trim()); return l.includes('all') || l.includes(id); };
@@ -40,6 +40,8 @@ const usedYen = () => use().usd * YEN();
 const lat = [];   // 최근 지연(말 끝 → 자막) 기록, 상태 보기용
 
 // 음성 인식 결과로 자주 나오는 헛소리(무음·잡음일 때)
+// 혼자 나오면 거의 다 잡음을 잘못 들은 것 (Whisper 단골 헛소리·추임새)
+const FILLER = /^(감사합니다|고맙습니다|감사해요|아+|어+|음+|으+|네|예|응|오|와|ありがとうございます|ありがとうございました|はい|うん|あ+|え+|おお|ん+|お疲れ様でした|ご視聴ありがとうございました)[.。!！?？…~ー\s]*$/;
 const HALLU = /자막\s*(제공|by)|字幕(提供|作成|by)|시청해\s*주셔서|구독과\s*좋아요|구독\s*부탁|MBC\s*뉴스|ご視聴ありがとう|チャンネル登録|^[.。…\s]*$/;
 
 // VTR_OGG: 받은 Opus 패킷을 풀지 않고 그대로 Ogg 파일로 묶어서 보냄.
@@ -83,14 +85,14 @@ function toOgg(packets) {
 // VTR_GROQ: .env GROQ_API_KEY 있으면 음성 인식은 Groq 무료(whisper-large-v3-turbo). 무료 한도: 분당 20번·하루 2000번·시간당 음성 2시간
 // 한도에 걸리면 VTR_FALLBACK_OPENAI=1일 때만 OpenAI(유료)로, 아니면 그 말은 건너뜀. VTR_STT=openai면 Groq 안 씀
 const useGroq = () => !!process.env.GROQ_API_KEY && process.env.VTR_STT !== 'openai';
-const GROQ_MODEL = () => process.env.VTR_GROQ_MODEL || 'whisper-large-v3-turbo';
+const GROQ_MODEL = () => process.env.VTR_GROQ_MODEL || 'whisper-large-v3';   // turbo보다 정확, 무료 한도는 같음
 const GROQ_RPM = 19, GROQ_RPD = 1950;
 async function stt(audio, prompt, language, provider = 'openai') {
   const groq = provider === 'groq';
   const fd = new FormData();
   fd.append('file', new Blob([audio], { type: 'audio/ogg' }), 'speech.ogg');
   fd.append('model', groq ? GROQ_MODEL() : MODEL());
-  fd.append('response_format', 'json');
+  fd.append('response_format', groq ? 'verbose_json' : 'json');   // VTR_HALLU2: Groq는 구간별 '말 없음 확률'을 같이 받아서 잡음 구간을 버림
   if (prompt) fd.append('prompt', prompt);
   if (language) fd.append('language', language);   // VTR_ACC: 참가자 이름·직전 대화를 알려줘서 이름·문맥 인식 개선
   const ac = new AbortController();
@@ -100,7 +102,13 @@ async function stt(audio, prompt, language, provider = 'openai') {
       method: 'POST', headers: { Authorization: `Bearer ${groq ? process.env.GROQ_API_KEY : process.env.OPENAI_API_KEY}` }, body: fd, signal: ac.signal,
     });
     if (!r.ok) { const e = new Error(`STT(${provider}) HTTP ${r.status} ${(await r.text().catch(() => '')).slice(0, 150)}`); e.status = r.status; throw e; }
-    return String((await r.json()).text || '').trim();
+    const j = await r.json();
+    if (groq && Array.isArray(j.segments)) {
+      // Whisper는 잡음·숨소리를 "감사합니다."·"아" 같은 말로 지어냄 → 말 없음 확률 높거나 자신 없는 구간은 버림
+      const keep = j.segments.filter((g) => (g.no_speech_prob ?? 0) < 0.5 && (g.avg_logprob ?? 0) > -1.0 && (g.compression_ratio ?? 1) < 2.4);
+      return keep.map((g) => String(g.text || '').trim()).join(' ').trim();
+    }
+    return String(j.text || '').trim();
   } finally { clearTimeout(t); }
 }
 
@@ -221,7 +229,7 @@ module.exports = function voiceTr(client, { tRules, tts }) {
       console.log(`[vtr] 한국어·일본어 아님 → ${lang}로 다시 인식`);
       text = isKoJa(again || '') ? again : '';
     }
-    if (!text || HALLU.test(text)) return;
+    if (!text || HALLU.test(text) || FILLER.test(text)) return;
     const ko = (text.match(/[가-힣]/g) || []).length, ja = (text.match(/[ぁ-んァ-ヶ]/g) || []).length;
     const ls = (s.langs ||= {})[userId] ||= { ko: 0, ja: 0 }; if (ko > ja) ls.ko++; else ls.ja++;
     if (/참가자\/参加者|직전 대화\/直前の会話|친구들의 디스코드 잡담/.test(text)) return;   // 예전 프롬프트 읊기 방지(혹시 남아 있으면)
@@ -422,4 +430,4 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     if (!s.users.size && !s.all) endSession(s.guildId, '🔇 켠 사람이 다 나가서 음성 통역 끝 / 全員抜けたので音声通訳終了');
   });
 };
-module.exports._test = { toOgg, opusSamples, targetOf, HALLU };
+module.exports._test = { toOgg, opusSamples, targetOf, HALLU, FILLER };
