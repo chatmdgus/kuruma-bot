@@ -20,15 +20,15 @@ const ALL = ['전체', '전원', '다', 'all', '全員', 'みんな'];
 const ME = ['나만', 'me', '自分だけ', '自分'];   // `!통역 나만`: 내 목소리만 (기본은 전원)
 const TEST_CH = () => process.env.TR_TEST_CHANNEL || '1561588267520892948';
 const SUB_TOPIC = 'VOICE_TR 음성 통역 자막 — 통역 끝나면 자동으로 삭제됨 / 通訳が終わると自動で削除されます';
-const SILENCE_MS = 700;     // 이만큼 소리가 안 오면 한 마디 끝
+const SILENCE_MS = +(process.env.VTR_SILENCE_MS || 1000);   // 이만큼 소리가 안 오면 한 마디 끝 (짧으면 문장 중간에 끊겨서 인식이 나빠짐)
 const MAX_MS = 20000;       // 길게 말해도 20초마다 끊어서 보냄
 const MIN_MS = 500;         // 이보다 짧은 소리(기침·클릭)는 버림
 const BYTES_PER_MS = 48 * 2 * 2;   // 48kHz · 스테레오 · 16bit
 
 const owner = () => process.env.BOT_OWNER_ID || '290464044630933525';
 const allowed = (id) => { const l = (process.env.VTR_USERS || owner()).split(',').map((s) => s.trim()); return l.includes('all') || l.includes(id); };
-const MODEL = () => process.env.VTR_MODEL || 'gpt-4o-mini-transcribe';
-const PRICE_MIN = () => +(process.env.VTR_PRICE_MIN || 0.003);
+const MODEL = () => process.env.VTR_MODEL || 'gpt-4o-transcribe';   // VTR_ACC: mini보다 정확 (분당 약 $0.006)
+const PRICE_MIN = () => +(process.env.VTR_PRICE_MIN || (MODEL().includes('mini') ? 0.003 : 0.006));
 const BUDGET = () => +(process.env.VTR_BUDGET_YEN || 300);
 const YEN = () => +(process.env.LLM_USDJPY || 165);
 const MIN_RMS = () => +(process.env.VTR_MIN_RMS || 150);
@@ -46,31 +46,32 @@ const lat = [];   // 최근 지연(말 끝 → 자막) 기록, 상태 보기용
 // 음성 인식 결과로 자주 나오는 헛소리(무음·잡음일 때)
 const HALLU = /시청해\s*주셔서|구독과\s*좋아요|구독\s*부탁|MBC\s*뉴스|ご視聴ありがとう|チャンネル登録|^[.。…\s]*$/;
 
-// 48kHz 스테레오 → 16kHz 모노 WAV (3샘플 평균 = 간단한 저역 통과), RMS도 같이
+// 48kHz 스테레오 → 48kHz 모노 WAV (VTR_ACC: 직접 줄이면 음질이 깎여서 원래 샘플레이트 그대로, 변환은 OpenAI 쪽에서), RMS도 같이
 function toWav(pcm) {
   const src = new Int16Array(pcm.length >> 1);
   Buffer.from(src.buffer).set(pcm.subarray(0, src.length * 2));
-  const n = Math.floor(src.length / 6);
+  const n = src.length >> 1;
   const out = new Int16Array(n);
   let sq = 0;
-  for (let i = 0, j = 0; i < n; i++, j += 6) {
-    const v = Math.round((src[j] + src[j + 1] + src[j + 2] + src[j + 3] + src[j + 4] + src[j + 5]) / 6);
+  for (let i = 0, j = 0; i < n; i++, j += 2) {
+    const v = (src[j] + src[j + 1]) >> 1;
     out[i] = v; sq += v * v;
   }
   const data = Buffer.from(out.buffer);
   const h = Buffer.alloc(44);
   h.write('RIFF', 0); h.writeUInt32LE(36 + data.length, 4); h.write('WAVE', 8);
   h.write('fmt ', 12); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
-  h.writeUInt32LE(16000, 24); h.writeUInt32LE(32000, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
+  h.writeUInt32LE(48000, 24); h.writeUInt32LE(96000, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
   h.write('data', 36); h.writeUInt32LE(data.length, 40);
   return { wav: Buffer.concat([h, data]), rms: n ? Math.sqrt(sq / n) : 0 };
 }
 
-async function stt(wav) {
+async function stt(wav, prompt) {
   const fd = new FormData();
   fd.append('file', new Blob([wav], { type: 'audio/wav' }), 'speech.wav');
   fd.append('model', MODEL());
   fd.append('response_format', 'json');
+  if (prompt) fd.append('prompt', prompt);   // VTR_ACC: 참가자 이름·직전 대화를 알려줘서 이름·문맥 인식 개선
   const ac = new AbortController();
   const t = setTimeout(() => ac.abort(), 20000);
   try {
@@ -145,9 +146,16 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     const st = use(); st.sec += ms / 1000; st.usd += (ms / 60000) * PRICE_MIN(); st.calls++; saveUsage();
     const t0 = Date.now();
     let text;
-    try { text = await stt(wav); } catch (e) { console.error('[vtr] 음성 인식 실패:', e.message); return; }
+    const names = [...(vcOf(s)?.members.values() || [])].filter((x) => !x.user.bot).map((x) => x.displayName).filter(Boolean).join(', ');
+    const recent = (s.recent || []).join(' / ').slice(-300);
+    const prompt = `한국어·일본어로 하는 친구들의 디스코드 잡담. 友達同士の韓国語・日本語の雑談。` + (names ? ` 참가자/参加者: ${names}.` : '') + (recent ? ` 직전 대화/直前の会話: ${recent}` : '');
+    try { text = await stt(wav, prompt); } catch (e) { console.error('[vtr] 음성 인식 실패:', e.message); return; }
     const t1 = Date.now();
     if (!text || HALLU.test(text)) return;
+    if (text.length >= 4 && prompt.includes(text.replace(/[.。]$/, ''))) return;   // 무음일 때 프롬프트를 그대로 읊는 경우
+    const ctx = (s.recent || []).slice(-3).join('\n');
+    s.recent = [...(s.recent || []), text].slice(-4);
+    tRules.setContext?.(text, ctx);   // 번역도 직전 발화를 문맥으로
     const target = targetOf(text);
     let tr = '';
     if (target) tr = await tRules.noCompare(() => tRules.translate(text, target)).catch((e) => { console.error('[vtr] 번역 실패:', e.message); return ''; });

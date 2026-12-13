@@ -539,5 +539,7 @@ const llmShared = {   // LLM_SHARED: ask.js 가 번역과 같은 OpenAI 크레�
   },
   disable(reason) { const st = llmState(); st.mode = 'deepl'; st.reason = reason; saveLlm(); console.log(`[llm] ${reason} → 이제부터 DeepL만 사용`); },
 };
-module.exports = { attach, translate, TERM_PAIRS, llmShared, noCompare, postFix: (out, target, src) => (typeof applyPronoun === 'function' ? applyPronoun(out, target, src) : out) };
+// VTR_CTX: 음성 통역이 직전 발화를 번역 문맥으로 넘김
+const setContext = (text, ctx) => { if (!ctx) return; contextFor.set(text, ctx); if (contextFor.size > 300) contextFor.delete(contextFor.keys().next().value); };
+module.exports = { attach, translate, setContext, TERM_PAIRS, llmShared, noCompare, postFix: (out, target, src) => (typeof applyPronoun === 'function' ? applyPronoun(out, target, src) : out) };
 // WARNFIX: ready -> clientReady
