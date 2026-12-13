@@ -89,7 +89,7 @@ async function resolveLazy(t) {   // MUSIC_SVC_LIST: 스포티파이 등 목록�
   t.url = r[0].url; t.direct = r[0].direct; if (!t.duration) t.duration = r[0].duration;
 }
 async function fetchDirect(t, low = true) {   // 다음 곡 음원 주소 미리 받기
-  if (freshDirect(t) || t.fetching) return;
+  if (!t || freshDirect(t) || t.fetching) return;   // MUSIC_QGUARD: 5초 사이에 다음 곡이 빠지면 t가 없음
   t.fetching = true;
   try {
     if (!t.url) { await resolveLazy(t); return; }
