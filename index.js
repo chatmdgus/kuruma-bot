@@ -1552,4 +1552,8 @@ client.overlayTranslate = async (msg, content) => {
 require('./overlay-relay')(client); // OVERLAY: 데스크톱 오버레이 중계 (OVERLAY_PORT 있을 때만)
 // ASK_OFF: 주인 요청으로 GPT 질문 기능 끔 (GPT는 번역만). 다시 켜려면 아래 주석 해제
 // require('./ask')(client);   // "야 쿠루마 ~" 질문
+// POSSESS: 빙의 펫 (possess/ 폴더는 서버에만 있고 저장소엔 없음 — PC의 deploy-possess.bat로 올림). 폴더가 없으면 그냥 건너뜀
+try {
+  if (fs.existsSync(require('path').join(__dirname, 'possess'))) require('./possess').register(client);
+} catch (e) { console.error('[possess] 불러오기 실패:', e.message); }
 require('./fullwidth-cmd')(client); // FW_CMD: 전각 '！' 명령어도 인식 (맨 마지막에 등록해야 가장 먼저 실행됨)

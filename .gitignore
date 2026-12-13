@@ -18,3 +18,4 @@ llm-usage.json
 *.ogg
 tmp/
 party-archive.json
+possess/
