@@ -220,7 +220,7 @@ function relay(client) {
   const lastSend = new Map();
   const hooks = new Map();
 
-  const guild = () => client.guilds.cache.get(process.env.OVERLAY_GUILD_ID) || (process.env.OVERLAY_GUILD_ID ? null : client.guilds.cache.first());
+  const guild = () => client.guilds.cache.get(process.env.OVERLAY_GUILD_ID || process.env.HOME_GUILD) || null;   // TR_GUILDS: 다른 서버가 잡히지 않게
   const out = (ws, obj) => { if (ws.readyState === 1 && ws.bufferedAmount < 1e6) ws.send(JSON.stringify(obj)); };
   const err = (ws, code, message) => out(ws, { type: 'error', code, message });
   const member = async (g, id) => g.members.cache.get(id) || g.members.fetch(id).catch(() => null);

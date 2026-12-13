@@ -466,7 +466,12 @@ async function handleLlmCommand(m, arg) {
 }
 
 const TR_LOG_FILE = path.join(__dirname, 'tr-log.jsonl');
+// TR_GUILDS: 다른 서버 대화는 비교 기록(테스트 채널·tr-log)에 안 남김
+const { AsyncLocalStorage } = require('async_hooks');
+const trCtx = new AsyncLocalStorage();
+const noCompare = (fn) => trCtx.run({ noCmp: true }, fn);
 async function logCompare(text, target, gpt) {
+  if (trCtx.getStore()?.noCmp) return;
   const ch = process.env.TR_CMP_CHANNEL || process.env.TR_TEST_CHANNEL; // CMP_CH: 비교 글은 로그 채널로
   if (process.env.TR_LOG !== '1' && !ch) return;
   try {
@@ -534,5 +539,5 @@ const llmShared = {   // LLM_SHARED: ask.js 가 번역과 같은 OpenAI 크레�
   },
   disable(reason) { const st = llmState(); st.mode = 'deepl'; st.reason = reason; saveLlm(); console.log(`[llm] ${reason} → 이제부터 DeepL만 사용`); },
 };
-module.exports = { attach, translate, TERM_PAIRS, llmShared, postFix: (out, target, src) => (typeof applyPronoun === 'function' ? applyPronoun(out, target, src) : out) };
+module.exports = { attach, translate, TERM_PAIRS, llmShared, noCompare, postFix: (out, target, src) => (typeof applyPronoun === 'function' ? applyPronoun(out, target, src) : out) };
 // WARNFIX: ready -> clientReady
