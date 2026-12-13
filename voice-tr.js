@@ -4,14 +4,12 @@
 // 자막은 음성 채널에 딸린 채팅에 알림 없이 올리고 VTR_KEEP_HOURS(기본 5)시간 뒤 자동 삭제 (VTR_VCCHAT).
 // 녹음은 저장 안 함(메모리에서 바로 보내고 버림). 음성 연결은 tts.js와 같이 씀(봇은 서버당 음성 채널 하나).
 // .env: VTR_USERS(쓸 수 있는 사람 ID 쉼표, `all`이면 누구나, 기본 BOT_OWNER_ID), VTR_MODEL(기본 gpt-4o-mini-transcribe),
-//       VTR_PRICE_MIN(분당 $, 기본 0.003), VTR_BUDGET_YEN(월 한도, 기본 300), VTR_MIN_RMS(이보다 작은 소리는 버림, 기본 150)
+//       VTR_PRICE_MIN(분당 $, 기본 0.003), VTR_BUDGET_YEN(월 한도, 기본 300)
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { EndBehaviorType, VoiceConnectionStatus, entersState } = require('@discordjs/voice');
 const { escapeMarkdown, MessageFlags } = require('discord.js');
-let OpusScript = null;
-try { OpusScript = require('opusscript'); } catch {}
 
 const CMDS = ['!통역', '!通訳', '!翻訳', '!vtr'];   // 일본인은 !翻訳로 많이 침 (전각 ！도 fullwidth-cmd가 처리)
 const OFF = ['끝', '끄기', '종료', 'off', 'stop', '終了', 'オフ', '終わり'];
@@ -23,7 +21,6 @@ const SUB_TOPIC = 'VOICE_TR 음성 통역 자막 — 통역 끝나면 자동으�
 const SILENCE_MS = +(process.env.VTR_SILENCE_MS || 1000);   // 이만큼 소리가 안 오면 한 마디 끝 (짧으면 문장 중간에 끊겨서 인식이 나빠짐)
 const MAX_MS = 20000;       // 길게 말해도 20초마다 끊어서 보냄
 const MIN_MS = 500;         // 이보다 짧은 소리(기침·클릭)는 버림
-const BYTES_PER_MS = 48 * 2 * 2;   // 48kHz · 스테레오 · 16bit
 
 const owner = () => process.env.BOT_OWNER_ID || '290464044630933525';
 const allowed = (id) => { const l = (process.env.VTR_USERS || owner()).split(',').map((s) => s.trim()); return l.includes('all') || l.includes(id); };
@@ -31,7 +28,6 @@ const MODEL = () => process.env.VTR_MODEL || 'gpt-4o-mini-transcribe';   // 주�
 const PRICE_MIN = () => +(process.env.VTR_PRICE_MIN || (MODEL().includes('mini') ? 0.003 : 0.006));
 const BUDGET = () => +(process.env.VTR_BUDGET_YEN || 300);
 const YEN = () => +(process.env.LLM_USDJPY || 165);
-const MIN_RMS = () => +(process.env.VTR_MIN_RMS || 150);
 
 // ── 월 사용량 (~/.kuruma-vtr-usage.json) ──
 const USAGE_FILE = path.join(os.homedir(), '.kuruma-vtr-usage.json');
@@ -46,29 +42,47 @@ const lat = [];   // 최근 지연(말 끝 → 자막) 기록, 상태 보기용
 // 음성 인식 결과로 자주 나오는 헛소리(무음·잡음일 때)
 const HALLU = /시청해\s*주셔서|구독과\s*좋아요|구독\s*부탁|MBC\s*뉴스|ご視聴ありがとう|チャンネル登録|^[.。…\s]*$/;
 
-// 48kHz 스테레오 → 48kHz 모노 WAV (VTR_ACC: 직접 줄이면 음질이 깎여서 원래 샘플레이트 그대로, 변환은 OpenAI 쪽에서), RMS도 같이
-function toWav(pcm) {
-  const src = new Int16Array(pcm.length >> 1);
-  Buffer.from(src.buffer).set(pcm.subarray(0, src.length * 2));
-  const n = src.length >> 1;
-  const out = new Int16Array(n);
-  let sq = 0;
-  for (let i = 0, j = 0; i < n; i++, j += 2) {
-    const v = (src[j] + src[j + 1]) >> 1;
-    out[i] = v; sq += v * v;
+// VTR_OGG: 받은 Opus 패킷을 풀지 않고 그대로 Ogg 파일로 묶어서 보냄.
+// (예전엔 opusscript로 풀었는데, 이상한 패킷 하나에 wasm이 assert로 죽으면 그 뒤로 전부 못 풀었음)
+const OGG_CRC = (() => { const t = new Uint32Array(256); for (let i = 0; i < 256; i++) { let r = i << 24; for (let k = 0; k < 8; k++) r = r & 0x80000000 ? (r << 1) ^ 0x04c11db7 : r << 1; t[i] = r >>> 0; } return t; })();
+function oggPage(type, granule, seq, packets) {
+  const lace = [];
+  for (const p of packets) { let n = p.length; while (n >= 255) { lace.push(255); n -= 255; } lace.push(n); }
+  const h = Buffer.alloc(27 + lace.length);
+  h.write('OggS', 0); h[4] = 0; h[5] = type; h.writeBigUInt64LE(BigInt(granule), 6);
+  h.writeUInt32LE(0x6b757275, 14); h.writeUInt32LE(seq, 18); h.writeUInt32LE(0, 22); h[26] = lace.length;
+  Buffer.from(lace).copy(h, 27);
+  const page = Buffer.concat([h, ...packets]);
+  let crc = 0; for (const b of page) crc = ((crc << 8) ^ OGG_CRC[((crc >>> 24) ^ b) & 0xff]) >>> 0;
+  page.writeUInt32LE(crc, 22);
+  return page;
+}
+// Opus 패킷 하나가 몇 샘플(48kHz)인지 — TOC 바이트로 계산
+function opusSamples(p) {
+  if (!p.length) return 0;
+  const c = p[0] >> 3, code = p[0] & 3;
+  const fs = c < 12 ? [480, 960, 1920, 2880][c & 3] : c < 16 ? [480, 960][c & 1] : [120, 240, 480, 960][c & 3];
+  return fs * (code === 0 ? 1 : code === 3 ? (p[1] || 0) & 0x3f : 2);
+}
+function toOgg(packets) {
+  const head = Buffer.alloc(19); head.write('OpusHead', 0); head[8] = 1; head[9] = 2; head.writeUInt16LE(0, 10); head.writeUInt32LE(48000, 12);
+  const vendor = Buffer.from('kuruma');
+  const tags = Buffer.alloc(16 + vendor.length); tags.write('OpusTags', 0); tags.writeUInt32LE(vendor.length, 8); vendor.copy(tags, 12); tags.writeUInt32LE(0, 12 + vendor.length);
+  const pages = [oggPage(2, 0, 0, [head]), oggPage(0, 0, 1, [tags])];
+  let granule = 0, seq = 2, voiced = 0, group = [], laces = 0;
+  for (let i = 0; i < packets.length; i++) {
+    const p = packets[i], n = opusSamples(p), l = Math.floor(p.length / 255) + 1;
+    if (p.length > 10) voiced += n;   // 3바이트짜리 무음 프레임은 빼고 실제 소리만
+    if (laces + l > 255) { pages.push(oggPage(0, granule, seq++, group)); group = []; laces = 0; }
+    group.push(p); laces += l; granule += n;
   }
-  const data = Buffer.from(out.buffer);
-  const h = Buffer.alloc(44);
-  h.write('RIFF', 0); h.writeUInt32LE(36 + data.length, 4); h.write('WAVE', 8);
-  h.write('fmt ', 12); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
-  h.writeUInt32LE(48000, 24); h.writeUInt32LE(96000, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
-  h.write('data', 36); h.writeUInt32LE(data.length, 40);
-  return { wav: Buffer.concat([h, data]), rms: n ? Math.sqrt(sq / n) : 0 };
+  pages.push(oggPage(4, granule, seq, group));
+  return { ogg: Buffer.concat(pages), ms: granule / 48, voicedMs: voiced / 48 };
 }
 
-async function stt(wav, prompt, language) {
+async function stt(audio, prompt, language) {
   const fd = new FormData();
-  fd.append('file', new Blob([wav], { type: 'audio/wav' }), 'speech.wav');
+  fd.append('file', new Blob([audio], { type: 'audio/ogg' }), 'speech.ogg');
   fd.append('model', MODEL());
   fd.append('response_format', 'json');
   if (prompt) fd.append('prompt', prompt);
@@ -102,7 +116,6 @@ function langOf(s, userId) {
 }
 
 module.exports = function voiceTr(client, { tRules, tts }) {
-  if (!OpusScript) console.log('[vtr] opusscript 없음 → 서버에서 npm install 하면 켜짐');
   const sessions = new Map();   // guildId → { channelId, conn, users: Map, joinedByUs, onState }
 
   const vcOf = (s) => client.channels.cache.get(s.channelId);
@@ -145,11 +158,9 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     for (const ch of chs?.values() || []) if (ch?.topic === SUB_TOPIC) ch.delete('남은 음성 통역 자막 채널 정리').catch(() => {});
   });
 
-  async function handle(s, userId, pcm, endAt) {
-    const ms = pcm.length / BYTES_PER_MS;
-    if (ms < MIN_MS) return;
-    const { wav, rms } = toWav(pcm);
-    if (rms < MIN_RMS()) { use().skipped++; return; }
+  async function handle(s, userId, packets, endAt) {
+    const { ogg: wav, ms, voicedMs } = toOgg(packets);
+    if (voicedMs < MIN_MS) { use().skipped++; return; }
     if (usedYen() >= BUDGET()) {
       return endSession(s.guildId, `💸 이번 달 음성 통역 한도(${BUDGET()}엔)를 다 써서 멈춤\n-# 今月の音声通訳の上限に達したので停止します`);
     }
@@ -189,20 +200,19 @@ module.exports = function voiceTr(client, { tRules, tts }) {
   }
 
   function addUser(s, userId) {
-    const cap = { decoder: new OpusScript(48000, 2), chunks: [], bytes: 0, timer: null, stream: null, own: false, closes: [], gone: false };
+    const cap = { packets: [], samples: 0, timer: null, stream: null, own: false, closes: [], gone: false };
     const flush = () => {
       clearTimeout(cap.timer); cap.timer = null;
-      if (!cap.bytes) return;
-      const pcm = Buffer.concat(cap.chunks); cap.chunks = []; cap.bytes = 0;
-      handle(s, userId, pcm, Date.now() - SILENCE_MS).catch((e) => console.error('[vtr]', e.message));
+      if (!cap.packets.length) return;
+      const packets = cap.packets; cap.packets = []; cap.samples = 0;
+      handle(s, userId, packets, Date.now() - SILENCE_MS).catch((e) => console.error('[vtr]', e.message));
     };
     cap.flush = flush;
     cap.onData = (packet) => {
-      let pcm;
-      try { pcm = cap.decoder.decode(packet); } catch { return; }
-      cap.chunks.push(Buffer.from(pcm)); cap.bytes += pcm.length;
+      if (!packet?.length) return;
+      cap.packets.push(Buffer.from(packet)); cap.samples += opusSamples(packet);
       clearTimeout(cap.timer);
-      if (cap.bytes >= MAX_MS * BYTES_PER_MS) flush();
+      if (cap.samples >= MAX_MS * 48) flush();
       else cap.timer = setTimeout(flush, SILENCE_MS);
     };
     cap.onClose = () => {   // 패킷 해석 실패하면 라이브러리가 스트림을 닫음 → 다시 구독
@@ -232,7 +242,6 @@ module.exports = function voiceTr(client, { tRules, tts }) {
       cap.stream.off('data', cap.onData); cap.stream.off('close', cap.onClose);
       if (cap.own) cap.stream.destroy();
     }
-    try { cap.decoder.delete?.(); } catch {}
     s.users.delete(userId);
   }
 
@@ -297,7 +306,6 @@ module.exports = function voiceTr(client, { tRules, tts }) {
       }
       if (!allowed(m.author.id)) return m.reply('지금은 시험 중이라 チャ만 쓸 수 있음\n-# 今はテスト中なのでチャだけ使えます').catch(() => {});
       if (OFF.includes(a)) { await endSession(m.guild.id, '🔇 음성 통역 끝 / 音声通訳終了'); return m.react('👋').catch(() => {}); }
-      if (!OpusScript) return m.reply('서버에 opusscript가 없음 → `npm install` 후 재시작 필요').catch(() => {});
       if (!process.env.OPENAI_API_KEY) return m.reply('OPENAI_API_KEY 없음').catch(() => {});
       const vc = m.member?.voice?.channel;
       if (!vc) return m.react('❓').catch(() => {});
@@ -341,4 +349,4 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     if (!s.users.size && !s.all) endSession(s.guildId, '🔇 켠 사람이 다 나가서 음성 통역 끝 / 全員抜けたので音声通訳終了');
   });
 };
-module.exports._test = { toWav, targetOf, HALLU };
+module.exports._test = { toOgg, opusSamples, targetOf, HALLU };
