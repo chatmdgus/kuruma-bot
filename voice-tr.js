@@ -16,6 +16,8 @@ try { OpusScript = require('opusscript'); } catch {}
 const CMDS = ['!통역', '!通訳', '!vtr'];
 const OFF = ['끝', '끄기', '종료', 'off', 'stop', '終了', 'オフ', '終わり'];
 const STATUS = ['상태', 'status', '状態'];
+const ALL = ['전체', '전원', '다', 'all', '全員', 'みんな'];
+const TEST_CH = () => process.env.TR_TEST_CHANNEL || '1561588267520892948';
 const SUB_TOPIC = 'VOICE_TR 음성 통역 자막 — 통역 끝나면 자동으로 삭제됨 / 通訳が終わると自動で削除されます';
 const VIEW = { ViewChannel: true, ReadMessageHistory: true, SendMessages: false, AddReactions: true };
 const SILENCE_MS = 700;     // 이만큼 소리가 안 오면 한 마디 끝
@@ -198,7 +200,7 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     for (const id of [...s.users.keys()]) removeUser(s, id);
     s.conn.off('stateChange', s.onState);
     if (msg) await notice(s, msg);
-    if (s.subCh) s.subCh.delete('음성 통역 끝').catch((e) => console.error('[vtr] 자막 채널 삭제 실패:', e.message));
+    if (s.subCh && !s.keepCh) s.subCh.delete('음성 통역 끝').catch((e) => console.error('[vtr] 자막 채널 삭제 실패:', e.message));
     const c = s.conn;
     if (c.state.status === VoiceConnectionStatus.Destroyed) return;
     if (c.receiver.subscriptions.size > 0) return;            // 빙의가 아직 받는 중이면 그대로
@@ -206,7 +208,7 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     c.rejoin({ channelId: c.joinConfig.channelId, selfDeaf: true, selfMute: false });   // TTS가 쓰던 연결이면 다시 귀 막음
   }
 
-  async function start(m, vc) {
+  async function start(m, vc, out) {
     const prev = require('@discordjs/voice').getVoiceConnection(m.guild.id);
     const had = !!prev && prev.joinConfig.channelId === vc.id && prev.state.status !== VoiceConnectionStatus.Destroyed;
     let conn;
@@ -219,18 +221,24 @@ module.exports = function voiceTr(client, { tRules, tts }) {
       conn.rejoin({ channelId: vc.id, selfDeaf: false, selfMute: false });
       await entersState(conn, VoiceConnectionStatus.Ready, 15000).catch(() => {});
     }
-    const s = { guildId: m.guild.id, guild: m.guild, channelId: vc.id, conn, users: new Map(), joinedByUs: !had };
+    const s = { guildId: m.guild.id, guild: m.guild, channelId: vc.id, conn, users: new Map(), joinedByUs: !had, all: false, excluded: new Set(), subCh: null };
     s.onState = (_o, n) => { if (n.status === VoiceConnectionStatus.Destroyed) endSession(s.guildId, null); };
     conn.on('stateChange', s.onState);
     sessions.set(m.guild.id, s);
+    if (out) { s.subCh = out; s.keepCh = true; return s; }   // VTR_TEST: 테스트 채널로 보낼 땐 채널 안 만듦
     s.subCh = await makeSubChannel(vc).catch((e) => { console.error('[vtr] 자막 채널 못 만듦:', e.message); return null; });
     if (!sessions.has(m.guild.id)) { s.subCh?.delete().catch(() => {}); return null; }   // 만드는 사이에 끝났으면
     await post(s, [
-      `🎙️ **음성 통역 시작 (시험판)** — <#${vc.id}>에 있는 사람만 이 채널이 보임. \`!통역\` 켠 사람 목소리만 자막으로 올라옴. 녹음은 저장 안 함, 통역 끝나면 이 채널은 삭제됨`,
-      `-# 🎙️ 音声通訳スタート（テスト版）— <#${vc.id}> にいる人だけこのチャンネルが見えます。\`!通訳\` をオンにした人の声だけ字幕になります。録音は保存せず、通訳が終わるとこのチャンネルは削除されます`,
+      `🎙️ **음성 통역 시작 (시험판)** — <#${vc.id}>에 있는 사람만 이 채널이 보임. 녹음은 저장 안 함, 통역 끝나면 이 채널은 삭제됨`,
+      `-# 🎙️ 音声通訳スタート（テスト版）— <#${vc.id}> にいる人だけこのチャンネルが見えます。録音は保存せず、通訳が終わるとこのチャンネルは削除されます`,
     ].join('\n'));
     if (!s.subCh) await notice(s, '⚠️ 자막 채널을 못 만들어서(채널 관리 권한?) 여기 음성 채널 채팅에 올림');
     return s;
+  }
+
+  // VTR_ALL: 음성 채널 사람 전원 받기 (뺀 사람 제외)
+  function addEveryone(s) {
+    for (const mem of vcOf(s)?.members.values() || []) if (!mem.user.bot && !s.excluded.has(mem.id) && !s.users.has(mem.id)) addUser(s, mem.id);
   }
 
   client.on('messageCreate', async (m) => {
@@ -239,10 +247,15 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     if (!CMDS.includes(c?.toLowerCase())) return;
     try {
       const a = arg.toLowerCase();
+      let s = sessions.get(m.guild.id);
       if (STATUS.includes(a)) {
         const st = use(); const avg = lat.length ? (lat.reduce((x, y) => x + y, 0) / lat.length / 1000).toFixed(1) : '-';
-        const s = sessions.get(m.guild.id);
-        return m.reply({ allowedMentions: { parse: [] }, content: `🎙️ ${s ? `<#${s.channelId}>에서 통역 중 (${s.users.size}명)` : '통역 꺼짐'}\n이번 달 ${(st.sec / 60).toFixed(1)}분 · ${st.calls}번 · 약 ${usedYen().toFixed(0)}엔 / 한도 ${BUDGET()}엔 · 평균 지연 ${avg}초` });
+        return m.reply({ allowedMentions: { parse: [] }, content: `🎙️ ${s ? `<#${s.channelId}>에서 통역 중 (${s.all ? '전원, ' : ''}${s.users.size}명)` : '통역 꺼짐'}\n이번 달 ${(st.sec / 60).toFixed(1)}분 · ${st.calls}번 · 약 ${usedYen().toFixed(0)}엔 / 한도 ${BUDGET()}엔 · 평균 지연 ${avg}초` });
+      }
+      // 전원 모드에선 누구나 자기만 빼기/다시 넣기 가능
+      if (s?.all && !ALL.includes(a) && !OFF.includes(a) && m.member?.voice?.channelId === s.channelId) {
+        if (s.users.has(m.author.id)) { removeUser(s, m.author.id); s.excluded.add(m.author.id); return m.react('🔇').catch(() => {}); }
+        s.excluded.delete(m.author.id); addUser(s, m.author.id); return m.react('🎙️').catch(() => {});
       }
       if (!allowed(m.author.id)) return m.reply('지금은 시험 중이라 チャ만 쓸 수 있음\n-# 今はテスト中なのでチャだけ使えます').catch(() => {});
       if (OFF.includes(a)) { await endSession(m.guild.id, '🔇 음성 통역 끝 / 音声通訳終了'); return m.react('👋').catch(() => {}); }
@@ -250,35 +263,48 @@ module.exports = function voiceTr(client, { tRules, tts }) {
       if (!process.env.OPENAI_API_KEY) return m.reply('OPENAI_API_KEY 없음').catch(() => {});
       const vc = m.member?.voice?.channel;
       if (!vc) return m.react('❓').catch(() => {});
-      let s = sessions.get(m.guild.id);
       if (s && s.channelId !== vc.id) return m.reply(`지금 <#${s.channelId}>에서 통역 중 / 今 <#${s.channelId}> で通訳中`).catch(() => {});
-      if (s?.users.has(m.author.id)) {   // 켠 사람이 한 번 더 치면 그 사람만 끔
+      const all = ALL.includes(a);
+      if (!all && s?.users.has(m.author.id)) {   // 켠 사람이 한 번 더 치면 그 사람만 끔
         removeUser(s, m.author.id);
         if (!s.users.size) await endSession(m.guild.id, '🔇 음성 통역 끝 / 音声通訳終了');
         return m.react('🔇').catch(() => {});
       }
-      if (!s) s = await start(m, vc);
+      const testCh = m.channel.id === TEST_CH() ? m.channel : null;   // VTR_TEST: 테스트 채널에서 켜면 자막도 거기로
+      if (!s) s = await start(m, vc, testCh);
       if (!s?.users) return;
-      addUser(s, m.author.id);
+      if (all) {
+        if (!s.all) {
+          s.all = true;
+          await notice(s, [   // 받히는 사람들이 알 수 있게 음성 채널 채팅에 안내
+            '🎙️ 차봇이 이 음성 채널 대화를 통역 중 (전원, 시험판). 녹음은 저장 안 함. 내 목소리 빼기: `!통역`',
+            '-# 🎙️ チャボットがこのボイスチャンネルの会話を通訳中（全員・テスト版）。録音は保存しません。自分の声を除外: `!通訳`',
+          ].join('\n'));
+        }
+        addEveryone(s);
+      } else addUser(s, m.author.id);
       await m.react('🎙️').catch(() => {});
       if (s.subCh && m.channel.id !== s.subCh.id) await m.reply({ content: `자막은 여기 / 字幕はこちら → <#${s.subCh.id}>`, allowedMentions: { parse: [] } }).catch(() => {});
       return;
     } catch (e) { console.error('[vtr] 명령 처리 실패:', e.message); }
   });
 
-  // 켠 사람이 채널을 나가면 그 사람은 끔, 아무도 없으면 통역 끝
-  // 들어온 사람은 자막 채널이 보이게, 나간 사람은 안 보이게
+  // 들어온 사람은 자막 채널이 보이게(전원 모드면 목소리도 받기), 나간 사람은 안 보이게·안 받기
   client.on('voiceStateUpdate', (o, n) => {
     const s = sessions.get(o.guild.id);
     if (!s || o.channelId === n.channelId) return;
     const member = n.member || o.member;
     if (member?.user.bot) return;
-    if (n.channelId === s.channelId) s.subCh?.permissionOverwrites.create(member.id, VIEW, { type: OverwriteType.Member, reason: '음성 통역 채널 입장' }).catch((e) => console.error('[vtr] 권한 추가 실패:', e.message));
+    const own = !s.keepCh;   // 테스트 채널은 권한 안 건드림
+    if (n.channelId === s.channelId) {
+      if (own) s.subCh?.permissionOverwrites.create(member.id, VIEW, { type: OverwriteType.Member, reason: '음성 통역 채널 입장' }).catch((e) => console.error('[vtr] 권한 추가 실패:', e.message));
+      if (s.all && !s.excluded.has(member.id) && !s.users.has(member.id)) addUser(s, member.id);
+    }
     if (o.channelId !== s.channelId) return;
-    s.subCh?.permissionOverwrites.delete(o.id, '음성 통역 채널 퇴장').catch(() => {});
+    if (own) s.subCh?.permissionOverwrites.delete(o.id, '음성 통역 채널 퇴장').catch(() => {});
     if (!s.users.has(o.id)) return;
     removeUser(s, o.id);
-    if (!s.users.size) endSession(s.guildId, '🔇 켠 사람이 다 나가서 음성 통역 끝 / 全員抜けたので音声通訳終了');
+    if (!s.users.size && !s.all) endSession(s.guildId, '🔇 켠 사람이 다 나가서 음성 통역 끝 / 全員抜けたので音声通訳終了');
   });
 };
 module.exports._test = { toWav, targetOf, HALLU };
