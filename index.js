@@ -1541,6 +1541,7 @@ require('./party-archive')(client, () => ({   // PARTY_ARCHIVE: 끝난 모집글
 // require('./music')(client); // MUSIC_OFF: 노래 재생은 꺼둠 (2026-12-02, 오라클 IP가 유튜브 봇 판정에 계속 걸려서). music.js는 남겨둠
 require('./voice-status')(client); // VOICE_STATUS: 음성 채널 상태에 하는 게임 표시
 require('./log')(client); // LOG_MOVE: 서버 로그 (칼봇 대신)
+require('./voice-tr')(client, { tRules, tts }); // VOICE_TR: 음성 채팅 실시간 통역 (시험판, `!통역`)
 // OVERLAY_TR: 오버레이에서 보낸 글도 평소 글처럼 번역 (웹훅 글이라 messageCreate 에서는 건너뛰므로 중계 모듈이 직접 부름)
 client.overlayTranslate = async (msg, content) => {
   const id = msg.channel.id;
