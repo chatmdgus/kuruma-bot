@@ -179,7 +179,7 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     tRules.setContext?.(text, ctx);   // 번역도 직전 발화를 문맥으로
     const target = targetOf(text);
     let tr = '';
-    if (target) tr = await tRules.noCompare(() => tRules.translate(text, target)).catch((e) => { console.error('[vtr] 번역 실패:', e.message); return ''; });
+    if (target) tr = await tRules.noCompare(() => tRules.translate(text, target, process.env.VTR_GPT !== '1'))   // VTR_DEEPL: 음성은 DeepL만 (GPT 예산 아낌, VTR_GPT=1이면 채팅처럼 GPT 먼저).catch((e) => { console.error('[vtr] 번역 실패:', e.message); return ''; });
     if (!sessions.has(s.guildId)) return;
     const name = s.guild.members.cache.get(userId)?.displayName || '?';
     await post(s, `🎙️ **${escapeMarkdown(name)}** ${escapeMarkdown(text)}` + (tr ? `\n-# ${escapeMarkdown(tr)}` : ''));
