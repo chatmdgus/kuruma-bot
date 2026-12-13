@@ -17,6 +17,7 @@ const CMDS = ['!통역', '!通訳', '!vtr'];
 const OFF = ['끝', '끄기', '종료', 'off', 'stop', '終了', 'オフ', '終わり'];
 const STATUS = ['상태', 'status', '状態'];
 const ALL = ['전체', '전원', '다', 'all', '全員', 'みんな'];
+const ME = ['나만', 'me', '自分だけ', '自分'];   // `!통역 나만`: 내 목소리만 (기본은 전원)
 const TEST_CH = () => process.env.TR_TEST_CHANNEL || '1561588267520892948';
 const SUB_TOPIC = 'VOICE_TR 음성 통역 자막 — 통역 끝나면 자동으로 삭제됨 / 通訳が終わると自動で削除されます';
 const SILENCE_MS = 700;     // 이만큼 소리가 안 오면 한 마디 끝
@@ -272,7 +273,7 @@ module.exports = function voiceTr(client, { tRules, tts }) {
       const vc = m.member?.voice?.channel;
       if (!vc) return m.react('❓').catch(() => {});
       if (s && s.channelId !== vc.id) return m.reply(`지금 <#${s.channelId}>에서 통역 중 / 今 <#${s.channelId}> で通訳中`).catch(() => {});
-      const all = ALL.includes(a);
+      const all = !ME.includes(a);   // VTR_DEFAULT_ALL: `!통역`만 쳐도 전원
       if (!all && s?.users.has(m.author.id)) {   // 켠 사람이 한 번 더 치면 그 사람만 끔
         removeUser(s, m.author.id);
         if (!s.users.size) await endSession(m.guild.id, '🔇 음성 통역 끝 / 音声通訳終了');
