@@ -13,7 +13,7 @@ const { escapeMarkdown, MessageFlags } = require('discord.js');
 let OpusScript = null;
 try { OpusScript = require('opusscript'); } catch {}
 
-const CMDS = ['!통역', '!通訳', '!vtr'];
+const CMDS = ['!통역', '!通訳', '!翻訳', '!vtr'];   // 일본인은 !翻訳로 많이 침 (전각 ！도 fullwidth-cmd가 처리)
 const OFF = ['끝', '끄기', '종료', 'off', 'stop', '終了', 'オフ', '終わり'];
 const STATUS = ['상태', 'status', '状態'];
 const ALL = ['전체', '전원', '다', 'all', '全員', 'みんな'];
@@ -66,12 +66,13 @@ function toWav(pcm) {
   return { wav: Buffer.concat([h, data]), rms: n ? Math.sqrt(sq / n) : 0 };
 }
 
-async function stt(wav, prompt) {
+async function stt(wav, prompt, language) {
   const fd = new FormData();
   fd.append('file', new Blob([wav], { type: 'audio/wav' }), 'speech.wav');
   fd.append('model', MODEL());
   fd.append('response_format', 'json');
-  if (prompt) fd.append('prompt', prompt);   // VTR_ACC: 참가자 이름·직전 대화를 알려줘서 이름·문맥 인식 개선
+  if (prompt) fd.append('prompt', prompt);
+  if (language) fd.append('language', language);   // VTR_ACC: 참가자 이름·직전 대화를 알려줘서 이름·문맥 인식 개선
   const ac = new AbortController();
   const t = setTimeout(() => ac.abort(), 20000);
   try {
@@ -89,6 +90,15 @@ function targetOf(text) {
   if (ko > kana) return 'JA';
   if (kana > 0 || /[一-龠]/.test(text)) return 'KO';
   return null;   // 영어 등은 원문만
+}
+
+// 그 사람이 주로 쓰는 언어: 이번 통역에서 인식된 언어 → 국적 역할(한국/일본) → 한국어
+function langOf(s, userId) {
+  const l = s.langs?.[userId];
+  if (l && l.ko !== l.ja) return l.ko > l.ja ? 'ko' : 'ja';
+  const roles = s.guild.members.cache.get(userId)?.roles?.cache;
+  if (roles?.some((r) => /日本|일본|japan/i.test(r.name))) return 'ja';
+  return 'ko';
 }
 
 module.exports = function voiceTr(client, { tRules, tts }) {
@@ -151,7 +161,18 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     const prompt = `한국어·일본어로 하는 친구들의 디스코드 잡담. 友達同士の韓国語・日本語の雑談。` + (names ? ` 참가자/参加者: ${names}.` : '') + (recent ? ` 직전 대화/直前の会話: ${recent}` : '');
     try { text = await stt(wav, prompt); } catch (e) { console.error('[vtr] 음성 인식 실패:', e.message); return; }
     const t1 = Date.now();
+    // VTR_KOJA: 한국어·일본어만. 다른 언어로 나오면(짧은 말을 체코어·중국어 등으로 착각) 그 사람 언어로 고정해서 한 번 더
+    const isKoJa = (t) => /[가-힣ぁ-んァ-ヶ]/.test(t);
+    if (text && !isKoJa(text)) {
+      const lang = langOf(s, userId);
+      const again = await stt(wav, prompt, lang).catch(() => '');
+      console.log(`[vtr] 한국어·일본어 아님 → ${lang}로 다시 인식`);
+      text = isKoJa(again) ? again : '';
+      st.sec += ms / 1000; st.usd += (ms / 60000) * PRICE_MIN(); st.calls++; saveUsage();
+    }
     if (!text || HALLU.test(text)) return;
+    const ko = (text.match(/[가-힣]/g) || []).length, ja = (text.match(/[ぁ-んァ-ヶ]/g) || []).length;
+    const ls = (s.langs ||= {})[userId] ||= { ko: 0, ja: 0 }; if (ko > ja) ls.ko++; else ls.ja++;
     if (text.length >= 4 && prompt.includes(text.replace(/[.。]$/, ''))) return;   // 무음일 때 프롬프트를 그대로 읊는 경우
     const ctx = (s.recent || []).slice(-3).join('\n');
     s.recent = [...(s.recent || []), text].slice(-4);
