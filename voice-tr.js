@@ -158,13 +158,21 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     for (const ch of chs?.values() || []) if (ch?.topic === SUB_TOPIC) ch.delete('남은 음성 통역 자막 채널 정리').catch(() => {});
   });
 
+  // VTR_CREDIT: 음성 인식 비용도 OpenAI 선불 크레딧에서 나가니까 번역 쪽 누적(total)에도 더함 → !번역상태·주간 리포트의 남은 크레딧이 맞게
+  function charge(ms) {
+    const c = (ms / 60000) * PRICE_MIN();
+    const st = use(); st.sec += ms / 1000; st.usd += c; st.calls++; saveUsage();
+    const L = tRules.llmShared?.state?.(); if (L) { L.total = (L.total || 0) + c; tRules.llmShared.save(); }
+  }
+  const creditLeft = () => Math.max(0, +(process.env.LLM_CREDIT_USD || 5) - (tRules.llmShared?.state?.().total || 0));
+
   async function handle(s, userId, packets, endAt) {
     const { ogg: wav, ms, voicedMs } = toOgg(packets);
     if (voicedMs < MIN_MS) { use().skipped++; return; }
     if (usedYen() >= BUDGET()) {
       return endSession(s.guildId, `💸 이번 달 음성 통역 한도(${BUDGET()}엔)를 다 써서 멈춤\n-# 今月の音声通訳の上限に達したので停止します`);
     }
-    const st = use(); st.sec += ms / 1000; st.usd += (ms / 60000) * PRICE_MIN(); st.calls++; saveUsage();
+    const st = use(); charge(ms);
     const t0 = Date.now();
     let text;
     const prompt = '';   // VTR_NOPROMPT: 프롬프트(이름·직전 대화)를 주면 무음·잡음일 때 프롬프트를 그대로 읊어서 뺌
@@ -177,7 +185,7 @@ module.exports = function voiceTr(client, { tRules, tts }) {
       const again = await stt(wav, prompt, lang).catch(() => '');
       console.log(`[vtr] 한국어·일본어 아님 → ${lang}로 다시 인식`);
       text = isKoJa(again) ? again : '';
-      st.sec += ms / 1000; st.usd += (ms / 60000) * PRICE_MIN(); st.calls++; saveUsage();
+      charge(ms);
     }
     if (!text || HALLU.test(text)) return;
     const ko = (text.match(/[가-힣]/g) || []).length, ja = (text.match(/[ぁ-んァ-ヶ]/g) || []).length;
@@ -295,7 +303,7 @@ module.exports = function voiceTr(client, { tRules, tts }) {
       let s = sessions.get(m.guild.id);
       if (STATUS.includes(a)) {
         const st = use(); const avg = lat.length ? (lat.reduce((x, y) => x + y, 0) / lat.length / 1000).toFixed(1) : '-';
-        return m.reply({ allowedMentions: { parse: [] }, content: `🎙️ ${s ? `<#${s.channelId}>에서 통역 중 (${s.all ? '전원, ' : ''}${s.users.size}명)` : '통역 꺼짐'}\n이번 달 ${(st.sec / 60).toFixed(1)}분 · ${st.calls}번 · 약 ${usedYen().toFixed(0)}엔 / 한도 ${BUDGET()}엔 · 평균 지연 ${avg}초` });
+        return m.reply({ allowedMentions: { parse: [] }, content: `🎙️ ${s ? `<#${s.channelId}>에서 통역 중 (${s.all ? '전원, ' : ''}${s.users.size}명)` : '통역 꺼짐'}\n이번 달 ${(st.sec / 60).toFixed(1)}분 · ${st.calls}번 · 약 ${usedYen().toFixed(0)}엔 / 한도 ${BUDGET()}엔 · 평균 지연 ${avg}초\nOpenAI 남은 크레딧 약 $${creditLeft().toFixed(2)} (번역 GPT와 같이 씀) → 음성 인식만으로 약 ${Math.floor(creditLeft() / PRICE_MIN() / 60)}시간 분량` });
       }
       // 전원 모드에선 누구나 자기만 빼기/다시 넣기 가능
       if (s?.all && !ALL.includes(a) && !OFF.includes(a) && m.member?.voice?.channelId === s.channelId) {
