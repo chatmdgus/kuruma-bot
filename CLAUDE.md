@@ -35,7 +35,7 @@ OVERLAY_PORT(없으면 오버레이 중계 꺼짐), OVERLAY_GUILD_ID, OVERLAY_CH
 - fullwidth-cmd.js: 일본어 입력기 전각 "！"·전각 숫자·공백 명령어도 인식 (명령어 이름은 소스에서 자동 수집, index.js 맨 끝 등록)
 - music.js: (지금 꺼져 있음 — index.js require 주석, MUSIC_OFF) 유튜브 노래 재생(!재생 !스킵 !큐 !정지 !일시정지 !재개 !셔플 !지금곡). yt-dlp+deno는 서버 ~/bin (scripts/install-music.sh). 봇 판정 줄이는 PO 토큰 서버는 scripts/install-pot.sh (pm2 bgutil-pot, 127.0.0.1:4416, deno로 실행). 음성 연결은 tts.js와 공유(tts.hooks)
 - booth-free.js, booth-watch.js, steam-sale.js, steam-picks.js, member-count.js, keep-mine.js, tts.js, fetch-games.js
-- voice-tr.js: 음성 채팅 실시간 통역 시험판(VOICE_TR). `!통역` 켠 사람 목소리만 사람별로 받아 1초 무음(VTR_SILENCE_MS)마다 끊어서 OpenAI 음성 인식(VTR_MODEL) → translate-rules 번역 → 음성 채널에 딸린 채팅에 자막(알림 없이), VTR_KEEP_HOURS(5)시간 뒤 자동 삭제(목록 ~/.kuruma-vtr-msgs.json, 10분마다 정리). 녹음 저장 안 함, 음성 연결은 tts.js와 공유, `opusscript` 패키지 필요. 월 사용량 ~/.kuruma-vtr-usage.json, `!통역 상태`. `!통역`(=`!통역 전체`)이면 그 음성 채널 사람 전원(들어오는 사람 포함, 통역 중에 각자 `!통역`으로 빼기/다시 넣기, 음성 채널 채팅에 안내), `!통역 나만`이면 내 목소리만, 테스트 채널에서 켜면 자막은 테스트 채널로(VTR_TEST)
+- voice-tr.js: 음성 채팅 실시간 통역 시험판(VOICE_TR). `!통역`(`!通訳`·`!翻訳`) 켠 사람 목소리만 사람별로 받아 1초 무음(VTR_SILENCE_MS)마다 끊어서 OpenAI 음성 인식(VTR_MODEL) → translate-rules 번역 → 음성 채널에 딸린 채팅에 자막(알림 없이), VTR_KEEP_HOURS(5)시간 뒤 자동 삭제(목록 ~/.kuruma-vtr-msgs.json, 10분마다 정리). 한국어·일본어만(다른 언어로 나오면 그 사람 언어로 고정해서 다시 인식, VTR_KOJA). 녹음 저장 안 함, 음성 연결은 tts.js와 공유, `opusscript` 패키지 필요. 월 사용량 ~/.kuruma-vtr-usage.json, `!통역 상태`. `!통역`(=`!통역 전체`)이면 그 음성 채널 사람 전원(들어오는 사람 포함, 통역 중에 각자 `!통역`으로 빼기/다시 넣기, 음성 채널 채팅에 안내), `!통역 나만`이면 내 목소리만, 테스트 채널에서 켜면 자막은 테스트 채널로(VTR_TEST)
 - possess/: 빙의 펫 모듈. 서버에만 있고 저장소엔 없음(.gitignore). index.js 끝에서 폴더가 있으면 require('./possess').register(client) (POSSESS). 설정은 .env POSSESS_SECRET·POSSESS_OWNER_ID·POSSESS_PORT
 - 데이터 파일은 서버에만 있다. 단어장/이름은 디스코드 명령(!단어, !이름, !게임별명)으로 관리한다.
 
