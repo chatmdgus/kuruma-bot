@@ -27,7 +27,7 @@ const BYTES_PER_MS = 48 * 2 * 2;   // 48kHz · 스테레오 · 16bit
 
 const owner = () => process.env.BOT_OWNER_ID || '290464044630933525';
 const allowed = (id) => { const l = (process.env.VTR_USERS || owner()).split(',').map((s) => s.trim()); return l.includes('all') || l.includes(id); };
-const MODEL = () => process.env.VTR_MODEL || 'gpt-4o-transcribe';   // VTR_ACC: mini보다 정확 (분당 약 $0.006)
+const MODEL = () => process.env.VTR_MODEL || 'gpt-4o-mini-transcribe';   // 주인 결정: 비용 반값인 mini (더 정확한 건 VTR_MODEL=gpt-4o-transcribe, 분당 약 $0.006)
 const PRICE_MIN = () => +(process.env.VTR_PRICE_MIN || (MODEL().includes('mini') ? 0.003 : 0.006));
 const BUDGET = () => +(process.env.VTR_BUDGET_YEN || 300);
 const YEN = () => +(process.env.LLM_USDJPY || 165);
