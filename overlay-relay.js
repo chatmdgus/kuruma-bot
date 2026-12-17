@@ -396,6 +396,24 @@ function relay(client) {
   }
 
   function start() {
+    // MC_TR: 마크 서버 채팅 번역. .env MC_TR_TOKEN 이 맞으면 {type:'mc_tr', id, text} → {type:'mc_tr', id, target, text}
+    const mcToken = process.env.MC_TR_TOKEN || '';
+    const sameToken = (a) => { const x = Buffer.from(String(a || '')), y = Buffer.from(mcToken); return mcToken.length >= 16 && x.length === y.length && require('crypto').timingSafeEqual(x, y); };
+    async function onMcTr(ws, msg) {
+      if (!ws._mc) {
+        if (!sameToken(msg.token)) { console.log('[mc-tr] 토큰 틀림'); return ws.close(4001, 'bad_token'); }
+        ws._mc = true; clearTimeout(ws._authTimer); ws._mcWin = []; console.log('[mc-tr] 마크 서버 연결');
+      }
+      const now = Date.now();
+      ws._mcWin = ws._mcWin.filter((t) => now - t < 60e3);
+      if (ws._mcWin.length >= 40) return out(ws, { type: 'mc_tr', id: msg.id, error: 'rate' });
+      ws._mcWin.push(now);
+      const text = String(msg.text || '').slice(0, 300);
+      try {
+        const r = text && client.mcTranslate ? await client.mcTranslate(text) : null;
+        out(ws, { type: 'mc_tr', id: msg.id, target: r?.target || null, text: r?.text || null });
+      } catch (e) { console.error('[mc-tr]', e.message); out(ws, { type: 'mc_tr', id: msg.id, error: 'fail' }); }
+    }
     const wss = new WebSocketServer({ host: '127.0.0.1', port, maxPayload: 16 * 1024 });
     wss.on('error', (e) => console.error('[overlay] 서버 오류', e.message));
     wss.on('listening', () => console.log(`[overlay] 127.0.0.1:${port} 대기 (텍스트 ${allText ? '전체' : textIds.size}, 음성 ${allVoice ? '전체' : voiceIds.size}, 토큰 ${tokens.length}, 디스코드 로그인 ${clientSecret ? '켜짐' : '꺼짐'})`));
@@ -413,6 +431,8 @@ function relay(client) {
           if (msg.type === 'oauth_info') {   // 공개 정보: 로그인 화면 주소를 만들 때 필요
             return out(ws, { type: 'oauth_info', enabled: !!clientSecret, clientId: clientId(), redirectUri, scope: 'identify' });
           }
+          if (msg.type === 'mc_tr') return void onMcTr(ws, msg);
+          if (ws._mc && msg.type === 'ping') return out(ws, { type: 'pong' });   // MC_TR: 마크 서버 번역 (토큰 인증)
           if (!['auth', 'oauth'].includes(msg.type) || ws._authing) return;
           ws._authing = true;
           const run = msg.type === 'oauth' ? onOAuth : onAuth;
