@@ -1550,6 +1550,12 @@ client.overlayTranslate = async (msg, content) => {
   if (!content || content.startsWith("!")) return;
   await trPost(msg, content);
 };
+// MC_TR: 마크 서버(KurumaCore) 채팅 번역 — 중계 WebSocket 으로 들어온 글을 평소 번역 파이프라인(GPT→DeepL)으로
+client.mcTranslate = async (text) => {
+  const tl = detectTargetLang(text);
+  if (!tl) return null;
+  return { target: tl, text: await translate(text, tl) };
+};
 require('./overlay-relay')(client); // OVERLAY: 데스크톱 오버레이 중계 (OVERLAY_PORT 있을 때만)
 // ASK_OFF: 주인 요청으로 GPT 질문 기능 끔 (GPT는 번역만). 다시 켜려면 아래 주석 해제
 // require('./ask')(client);   // "야 쿠루마 ~" 질문
