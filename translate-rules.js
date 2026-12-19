@@ -389,7 +389,8 @@ async function llmTranslate(text, target) {
   let pron = PRONOUNS[authorFor.get(text)] ?? (process.env.DEFAULT_PRONOUN || '私');
   if (pron === 'keep') pron = null;
   const gloss = llmGlossary(text, target);
-  const ctx = contextFor.get(text);
+  // CTX_LEAK: 「아」 같은 아주 짧은 말에 문맥을 주면 GPT가 문맥(앞사람 말)까지 번역해버림 → 짧으면 문맥 안 줌
+  const ctx = text.replace(/\s+/g, '').length <= 4 ? '' : contextFor.get(text);
   const sys = [
     `You translate casual Discord chat between Korean and Japanese friends into natural ${toJA ? 'Japanese' : 'Korean'}.`,
     'Rules:',
@@ -436,6 +437,9 @@ async function llmTranslate(text, target) {
     let out = String(j.choices?.[0]?.message?.content || '').trim().replace(/^\[?message\]?\s*/i, '').replace(/^["「『](.*)["」』]$/s, '$1').trim();
     out = out.replace(/】【/g, '').replace(/[\u0A80-\u0AFF]+/g, '').replace(/[\u{F0000}-\u{10FFFF}]/gu, '').replace(/\t[^\n]*$/, '').replace(/ *:?(?:BEGIN:|END:)?VEVENT *$/, '').trim();   // GPT_JUNK2: 끝 :VEVENT 쓰레기. GPT_JUNK: 끝에 】【·ેણ·사용자영역 문자·탭+잡음 붙는 문제
     if (!out) throw new Error('빈 응답');
+    // CTX_LEAK: 원문보다 줄이 늘었거나 터무니없이 길면 문맥까지 번역한 것 → DeepL로
+    const lines = (x) => x.split('\n').filter((l) => l.trim()).length;
+    if (lines(out) > lines(text) || out.replace(/\s+/g, '').length > Math.max(20, text.replace(/\s+/g, '').length * 4)) throw new Error('문맥까지 번역함');
     if (toJA && /[가-힣]{2,}/.test(out.replace(/<[^>]+>/g, ''))) throw new Error('한국어가 남음');
     if (!toJA && /[ぁ-ん]{2,}/.test(out)) throw new Error('일본어가 남음');
     if (!toJA && (out.replace(/<[^>]+>/g, '').match(/[一-龠々]+/g) || []).some((k) => !text.includes(k))) throw new Error('한자가 남음');   // KO_NO_KANJI: '奇妙한' 같은 한자 섞인 한국어 → DeepL
