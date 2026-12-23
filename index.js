@@ -352,17 +352,14 @@ async function fireParty(partyId) {
 }
 
 function partyLines(p, names) {
-  const lines = [`🎮 **${p.title}**`];
+  const lines = [`🎮 **${String(p.title).split('\u3164').join(' ')}**`];   // PARTY_FILL_SHOW: 여러 단어 제목은 ㅤ(\u3164)로 묶여 있어서 화면엔 띄어쓰기로
   if (p.at) lines.push(`📅 ${fmtPartyWhen(p)}`);
   lines.push(`👥 ${names.join(", ")}${p.cap ? ` (${names.length}/${p.cap})` : ` (${names.length}名)`}`);
   if (p.desc) {
     lines.push(`📝 ${p.desc}`);
     if (p.descTr) lines.push(`-# ${p.descTr}`);
   }
-  if (p.game) {
-    lines.push(`🔗 ${p.game.url}`);
-    if (p.game.image) lines.push(p.game.image);
-  }
+  if (p.game) lines.push(`🔗 ${p.game.url}`);   // PARTY_NO_IMG_URL: 스팀 링크 미리보기에 큰 이미지가 이미 나와서, 이미지 주소 줄(글자+이미지 두 번)은 뺌
   if (p.urls && p.urls.length) lines.push(p.urls.map((u) => `🔗 ${u}`).join("\n"));
   lines.push(`✅ 참가 / 参加！`);
   if (p.closed) lines.push('-# ⏹️ 모집 마감 / 募集終了');
@@ -661,7 +658,7 @@ client.on("messageReactionAdd", async (reaction, user) => {
       db.parties = db.parties.filter((x) => x.id !== p.id); saveDb();
       if (p.noticeId) client.channels.fetch(p.noticeCh).then((c) => c.messages.delete(p.noticeId)).catch(() => {});   // PARTY_NOTICE
       await reaction.message.edit({
-        content: `~~🎮 **${p.title}**~~\n❌ 모집이 취소됐어요 / 募集はキャンセルされました`,
+        content: `~~🎮 **${String(p.title).split('\u3164').join(' ')}**~~\n❌ 모집이 취소됐어요 / 募集はキャンセルされました`,
         allowedMentions: { parse: [] },
       }).catch(() => {});
       await reaction.message.reactions.removeAll().catch(() => {});
@@ -1038,10 +1035,15 @@ function nlDayToDate(tok, base) {   // base: JST Date (오늘 또는 시작일).
   if ((m = t.match(/^(다음주|담주|이번주|금주|来週|今週)?([월화수목금토일月火水木金土日])/))) {
     const want = NL_WD_KO.includes(m[2]) ? NL_WD_KO.indexOf(m[2]) : NL_WD_JA.indexOf(m[2]);
     let add = (want - from.getUTCDay() + 7) % 7;
-    if (/다음주|담주|来週/.test(m[1] || '') && !base) add += 7;
+    if (/다음주|담주|来週/.test(m[1] || '') && !base) add = nextWeekAdd(from.getUTCDay(), want);
     return new Date(from.getTime() + add * 86400e3);
   }
   return null;
+}
+// NEXT_WEEK_FIX: '다음주 X요일' = 다음 주(월~일) 안의 X요일. 예전엔 '다가오는 X요일 + 7일'이라 수요일에 '다음주 화요일'이 2주 뒤가 됐음
+function nextWeekAdd(today, want) {
+  const toMon = (8 - today) % 7 || 7;   // 다음 주 월요일까지 며칠
+  return toMon + (want + 6) % 7;        // 월요일부터 want까지
 }
 function nlRange(s) {   // 반환: { start, end, open, rm } (start/end: JST 0시 Date)
   const J = nowJst(); const today = new Date(Date.UTC(J.getUTCFullYear(), J.getUTCMonth(), J.getUTCDate()));
@@ -1123,7 +1125,7 @@ function nlParty(raw, isKnown = () => false, strict = false) {
   if (!date && (m = s.match(/(다음\s*주\s*|담주\s*|来週\s*|이번\s*주\s*|금주\s*|今週\s*)?(월|화|수|목|금|토|일)(?:요일|욜)|(다음\s*주\s*|来週\s*|今週\s*|이번\s*주\s*)?(月|火|水|木|金|土|日)曜日?|(?:이번\s*|今)?(주말|週末)/))) {   // NL_THISWEEK: '이번주 토요일'의 이번주도 같이 지움
     const k = m[2] || m[4] || (m[5] ? '토' : '');
     const want = '일월화수목금토'.indexOf(k) >= 0 ? '일월화수목금토'.indexOf(k) : '日月火水木金土'.indexOf(k);
-    let add = (want - J.getUTCDay() + 7) % 7; if (/다음|담주|来週/.test((m[1] || '') + (m[3] || ''))) add += 7;
+    let add = (want - J.getUTCDay() + 7) % 7; if (/다음|담주|来週/.test((m[1] || '') + (m[3] || ''))) add = nextWeekAdd(J.getUTCDay(), want);
     date = ymd(new Date(J.getTime() + add * 86400e3)); s = s.replace(m[0], ' ');
   }
   if ((m = s.match(/(?:최대|최고|정원|총|max|最大|定員|合計)\s*(\d{1,2})\s*(?:명|인|人|名)(?:\s*(?:까지|まで|구함|모집|募集))?/i))) { cap = m[1]; s = s.replace(m[0], ' '); }   // NL_CAP_MAX: '최대 N명'은 전체 인원
