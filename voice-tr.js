@@ -233,8 +233,9 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     if (Date.now() - skipLogAt > 60e3) { skipLogAt = Date.now(); console.log('[vtr] Groq 무료 한도(분당/하루) 걸림 → 이번 말은 건너뜀'); }
     return null;
   }
-  async function sttAny(wav, prompt, lang, ms) {
+  async function sttAny(wav, prompt, lang, ms, info = {}) {   // info.prov: 실제로 쓴 인식기
     let prov = pickProvider(); if (!prov) return null;
+    info.prov = prov;
     try {
       const t = await stt(wav, prompt, lang, prov);
       prov === 'groq' ? groqCount(ms) : prov === 'soniox' ? sonioxCharge(ms) : charge(ms);
@@ -242,7 +243,7 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     } catch (e) {
       if (prov === 'soniox') {   // Soniox 실패 → 이번 말은 Groq(무료)로
         console.error('[vtr] Soniox 실패 → Groq로:', e.message); sonioxFailAt = Date.now();
-        if (useGroq() && groqFree()) { const t = await stt(wav, prompt, lang, 'groq'); groqCount(ms); return t; }
+        if (useGroq() && groqFree()) { info.prov = 'groq'; const t = await stt(wav, prompt, lang, 'groq'); groqCount(ms); return t; }
         return null;
       }
       if (prov === 'groq' && e.status === 429) { groqHits.push(...Array(GROQ_RPM).fill(Date.now())); if (canOpenAI()) { const t = await stt(wav, prompt, lang, 'openai'); charge(ms); return t; } return null; }
@@ -254,20 +255,26 @@ module.exports = function voiceTr(client, { tRules, tts }) {
   const mcRecent = [];   // 번역 문맥용 직전 말 3개 (메모리에만, 2분 지난 건 버림)
   client.mcVoice = async (packets, hint) => {
     const { ogg, ms, voicedMs } = toOgg(packets);
-    if (voicedMs < MIN_MS) return null;
+    const info = {}, no = (why) => ({ text: null, why, prov: info.prov });   // MC_SHORT: 버린 이유도 돌려줌 (마크 쪽 상태 보기용, 내용은 안 남김)
+    if (voicedMs < 350) return no('short');
     const t0 = Date.now();
     const isKoJa = (t) => /[가-힣ぁ-んァ-ヶ一-龠]/.test(t);
-    let text = await sttAny(ogg, '', undefined, ms);
-    if (text && !isKoJa(text)) text = await sttAny(ogg, '', hint === 'ja' ? 'ja' : 'ko', ms).catch(() => '');
-    if (!text || !isKoJa(text) || HALLU.test(text) || FILLER.test(text)) return null;
-    const target = targetOf(text); if (!target) return null;
+    let text = await sttAny(ogg, '', undefined, ms, info);
+    if (text === null) return no('limit');
+    // 짧은 말은 못 알아듣거나 다른 언어로 나오는 일이 많음 → 그 사람 언어로 고정해서 한 번 더
+    if (!text || !isKoJa(text)) text = await sttAny(ogg, '', hint === 'ja' ? 'ja' : 'ko', ms, info).catch(() => '');
+    if (!text) return no('empty');
+    if (!isKoJa(text)) return no('lang');
+    // 「네」「아」 같은 짧은 대답: Whisper(Groq)는 잡음을 이렇게 지어내서 버리지만, Soniox는 진짜 말이라 살림
+    if (HALLU.test(text) || (info.prov !== 'soniox' && FILLER.test(text))) return no('filler');
+    const target = targetOf(text); if (!target) return no('lang');
     const t1 = Date.now();
     while (mcRecent.length && (t1 - mcRecent[0].t > 120e3 || mcRecent.length > 3)) mcRecent.shift();
     tRules.setContext?.(text, mcRecent.map((x) => x.text).join('\n'));
     mcRecent.push({ t: t1, text });
     const tr = await tRules.noCompare(() => tRules.translate(text, target, process.env.VTR_GPT !== '1'));
     console.log(`[mc-vtr] ${(ms / 1000).toFixed(1)}초 음성 → 인식 ${t1 - t0}ms, 번역 ${Date.now() - t1}ms`);
-    return { text, target, tr: tr || '' };
+    return { text, target, tr: tr || '', prov: info.prov };
   };
   const creditLeft = () => Math.max(0, +(process.env.LLM_CREDIT_USD || 5) - (tRules.llmShared?.state?.().total || 0));
 

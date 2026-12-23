@@ -424,7 +424,7 @@ function relay(client) {
       for (let i = 0; i + 2 <= all.length;) { const n = all.readUInt16BE(i); i += 2; if (!n || i + n > all.length) break; packets.push(all.subarray(i, i + n)); i += n; }
       try {
         const r = packets.length && client.mcVoice ? await client.mcVoice(packets, msg.lang === 'ja' ? 'ja' : 'ko') : null;
-        out(ws, { type: 'mc_vtr', id, text: r?.text || null, target: r?.target || null, tr: r?.tr || null });
+        out(ws, { type: 'mc_vtr', id, text: r?.text || null, target: r?.target || null, tr: r?.tr || null, why: r?.why || null, prov: r?.prov || null });
       } catch (e) { console.error('[mc-vtr]', e.message); out(ws, { type: 'mc_vtr', id, error: 'fail' }); }
     }
     async function onMcTr(ws, msg) {
