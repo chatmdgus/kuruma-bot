@@ -249,6 +249,26 @@ module.exports = function voiceTr(client, { tRules, tts }) {
       throw e;
     }
   }
+  // MC_VTR: 마크 서버(KurumaCore) 가까이 음성 통역 — 중계로 들어온 Opus 패킷 묶음 한 마디를 인식·번역해서 글만 돌려줌.
+  // 인식·한도·헛소리 거르기는 디스코드 통역이랑 같은 걸 씀 (월 한도 VTR_BUDGET_YEN 도 같이 셈). 녹음·내용은 저장도 로그도 안 함.
+  const mcRecent = [];   // 번역 문맥용 직전 말 3개 (메모리에만, 2분 지난 건 버림)
+  client.mcVoice = async (packets, hint) => {
+    const { ogg, ms, voicedMs } = toOgg(packets);
+    if (voicedMs < MIN_MS) return null;
+    const t0 = Date.now();
+    const isKoJa = (t) => /[가-힣ぁ-んァ-ヶ一-龠]/.test(t);
+    let text = await sttAny(ogg, '', undefined, ms);
+    if (text && !isKoJa(text)) text = await sttAny(ogg, '', hint === 'ja' ? 'ja' : 'ko', ms).catch(() => '');
+    if (!text || !isKoJa(text) || HALLU.test(text) || FILLER.test(text)) return null;
+    const target = targetOf(text); if (!target) return null;
+    const t1 = Date.now();
+    while (mcRecent.length && (t1 - mcRecent[0].t > 120e3 || mcRecent.length > 3)) mcRecent.shift();
+    tRules.setContext?.(text, mcRecent.map((x) => x.text).join('\n'));
+    mcRecent.push({ t: t1, text });
+    const tr = await tRules.noCompare(() => tRules.translate(text, target, process.env.VTR_GPT !== '1'));
+    console.log(`[mc-vtr] ${(ms / 1000).toFixed(1)}초 음성 → 인식 ${t1 - t0}ms, 번역 ${Date.now() - t1}ms`);
+    return { text, target, tr: tr || '' };
+  };
   const creditLeft = () => Math.max(0, +(process.env.LLM_CREDIT_USD || 5) - (tRules.llmShared?.state?.().total || 0));
 
   async function handle(s, userId, packets, endAt) {
