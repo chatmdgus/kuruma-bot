@@ -29,6 +29,7 @@ const KO_ONLY = [
   [/(?<=^\s*(?:&lt;@!?\d+&gt;\s*)?)하시죠(?=[\s.~!…]*$)/g, 'やりましょう'], // HASIJYO: 단독 하시죠를 DeepL이 ですね/ですよね로 (2건)
   [/(?<=데바데.*)균열|균열(?=\s*패스|을?\s*깨)/g, 'リフト'], // DBD_RIFT: 데바데 균열(패스)을 DeepL이 亀裂/クラック으로 (5건)
   [/(?<![가-힣])맛점\s*(?:하세[요용여욤]+|하십[시쇼]+오?|해[요용여]?)?(?!\s*[가-힣?])/g, 'お昼おいしく食べてね'], // MATJEOM: 맛점(맛있는 점심)을 DeepL이 ごちそうさま로 (2건)
+  [/(?<![가-힣])(?:존|조)아[요여](?=[\s.~!?…ㅋㅎ^]*$)/g, 'いいですね'], [/(?<![가-힣])(?:존|조)아(?=[\s.~!?…ㅋㅎ^]*$)/g, 'いいね'], // JONA: 좋아를 존아/조아로 친 걸 GPT가 おやすみ로 (1건)
   [/(?<![가-힣])히메사마/g, '姫様'], // HIMESAMA: DeepL ヒメ様 (2건)
   [/(?<![가-힣])어서\s*(?:오세|와)[요용욘여]?[오옹요~]*(?![가-힣])/g, 'いらっしゃい'], // GREET2: DeepL ようこそ/どうぞお入りください 딱딱함
   [/(?<![가-힣])하이\s*하이[요용여]?(?![가-힣])/g, 'やっほー'], // HAIHAI: 하이하이(요)를 DeepL이 やあやあ/こんにちは로 (2건)
@@ -373,9 +374,13 @@ function llmState() {
 const saveLlm = () => { try { fs.writeFileSync(LLM_FILE, JSON.stringify(llmUse)); } catch {} };
 const llmYen = () => llmState().usd * LLM.yen();
 
+const SLANG_GLOSS = [
+  [/(?<![가-힣])(?:존|조)아(?![가-힣])/, '존아/조아 = 좋아 (typo of "good/nice", NOT sleep) → いいね'],
+];
 function llmGlossary(text, target) {
   const lines = [];
   for (const { from, to } of TERMS) if (text.includes(from)) lines.push(`${from} → ${to}`);
+  for (const [re, line] of SLANG_GLOSS) if (re.test(text)) lines.push(line);   // JONA: 자주 틀리는 줄임말·오타를 GPT에도
   for (const [ko, jas] of namePairs) {
     if (target === 'JA' && text.includes(ko)) lines.push(`${ko} → ${jas[0]} (name)`);
     if (target === 'KO') for (const ja of jas) if (text.includes(ja)) lines.push(`${ja} → ${ko} (name)`);

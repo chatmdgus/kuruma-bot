@@ -749,6 +749,8 @@ client.on("messageCreate", async (message) => {
 
     if (!message._kurumaAsk) for (const [kw, resp] of Object.entries(REACTION_MAP)) {
       if (content.includes(kw)) {
+        // OYASUMI_ONLY: 글 답장(잘 자~)은 짧은 인사일 때만 — 「존아をおやすみって翻訳してる」처럼 말 속에 나온 건 무시
+        if (!/^\p{Emoji}+$/u.test(resp) && (content.length > 20 || /翻訳|번역/.test(content))) continue;
         if (/^\p{Emoji}+$/u.test(resp)) await message.react(resp).catch(() => {});
         else await message.channel.send(resp);
         break;
