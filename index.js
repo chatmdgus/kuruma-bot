@@ -1040,10 +1040,10 @@ function nlDayToDate(tok, base) {   // base: JST Date (오늘 또는 시작일).
   }
   return null;
 }
-// NEXT_WEEK_FIX: '다음주 X요일' = 다음 주(월~일) 안의 X요일. 예전엔 '다가오는 X요일 + 7일'이라 수요일에 '다음주 화요일'이 2주 뒤가 됐음
+// NEXT_WEEK_FIX: '다음주 X요일' = 다음 주 안의 X요일. 예전엔 '다가오는 X요일 + 7일'이라 수요일에 '다음주 화요일'이 2주 뒤가 됐음
+// WEEK_SUN: 주는 달력처럼 일요일~토요일 (주인 결정)
 function nextWeekAdd(today, want) {
-  const toMon = (8 - today) % 7 || 7;   // 다음 주 월요일까지 며칠
-  return toMon + (want + 6) % 7;        // 월요일부터 want까지
+  return (7 - today) + want;   // 다음 주 일요일까지 + 일요일부터 want까지
 }
 function nlRange(s) {   // 반환: { start, end, open, rm } (start/end: JST 0시 Date)
   const J = nowJst(); const today = new Date(Date.UTC(J.getUTCFullYear(), J.getUTCMonth(), J.getUTCDate()));
