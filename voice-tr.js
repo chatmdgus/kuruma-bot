@@ -117,12 +117,12 @@ function sttSoniox(audio, language) {
   });
 }
 
-async function stt(audio, prompt, language, provider = 'openai') {
+async function stt(audio, prompt, language, provider = 'openai', model = null) {
   if (provider === 'soniox') return sttSoniox(audio, language);
   const groq = provider === 'groq';
   const fd = new FormData();
   fd.append('file', new Blob([audio], { type: 'audio/ogg' }), 'speech.ogg');
-  fd.append('model', groq ? GROQ_MODEL() : MODEL());
+  fd.append('model', model || (groq ? GROQ_MODEL() : MODEL()));
   fd.append('response_format', groq ? 'verbose_json' : 'json');   // VTR_HALLU2: Groq는 구간별 '말 없음 확률'을 같이 받아서 잡음 구간을 버림
   if (prompt) fd.append('prompt', prompt);
   if (language) fd.append('language', language);   // VTR_ACC: 참가자 이름·직전 대화를 알려줘서 이름·문맥 인식 개선
@@ -132,7 +132,7 @@ async function stt(audio, prompt, language, provider = 'openai') {
     const r = await fetch(groq ? 'https://api.groq.com/openai/v1/audio/transcriptions' : 'https://api.openai.com/v1/audio/transcriptions', {
       method: 'POST', headers: { Authorization: `Bearer ${groq ? process.env.GROQ_API_KEY : process.env.OPENAI_API_KEY}` }, body: fd, signal: ac.signal,
     });
-    if (!r.ok) { const e = new Error(`STT(${provider}) HTTP ${r.status} ${(await r.text().catch(() => '')).slice(0, 150)}`); e.status = r.status; throw e; }
+    if (!r.ok) { const e = new Error(`STT(${provider}) HTTP ${r.status} ${(await r.text().catch(() => '')).slice(0, 150)}`); e.status = r.status; e.retryAfter = +r.headers?.get?.('retry-after') || 0; throw e; }
     const j = await r.json();
     if (groq && Array.isArray(j.segments)) {
       // Whisper는 잡음·숨소리를 "감사합니다."·"아" 같은 말로 지어냄 → 말 없음 확률 높거나 자신 없는 구간은 버림
@@ -214,15 +214,31 @@ module.exports = function voiceTr(client, { tRules, tts }) {
   }
   const canSoniox = () => useSoniox() && usedYen() < BUDGET();
   let sonioxFailAt = 0;
-  // Groq 무료 한도 세기 (분당·하루)
-  const groqHits = [];
-  function groqFree() {
-    const now = Date.now(); while (groqHits.length && now - groqHits[0] > 60e3) groqHits.shift();
+  // Groq 무료 한도 세기 (분당·하루). GROQ_TWO: 한도가 모델마다 따로라 large-v3 가 막히면 turbo 로 넘김. 429 는 Groq 가 알려준 시간만큼만 쉼
+  const groqHits = [], groqWait = {};
+  const groqModels = () => [...new Set([GROQ_MODEL(), 'whisper-large-v3-turbo'])];
+  function groqPick() {
+    const now = Date.now(); while (groqHits.length && now - groqHits[0].t > 60e3) groqHits.shift();
     const st = use(), day = new Date(now + 9 * 3600e3).toISOString().slice(0, 10);
     if (st.groqDay !== day) { st.groqDay = day; st.groqN = 0; }
-    return groqHits.length < GROQ_RPM && st.groqN < GROQ_RPD;
+    if (st.groqN >= GROQ_RPD * 2) return null;
+    return groqModels().find((m) => !(groqWait[m] > now) && groqHits.filter((h) => h.m === m).length < GROQ_RPM) || null;
   }
-  function groqCount(ms) { groqHits.push(Date.now()); const st = use(); st.groqN = (st.groqN || 0) + 1; st.groqSec = (st.groqSec || 0) + ms / 1000; st.sec += ms / 1000; st.calls++; saveUsage(); }
+  const groqFree = () => !!groqPick();
+  // 무료 모델을 차례로 써 봄. 다 막혔으면 null
+  async function groqTry(wav, prompt, lang, ms) {
+    for (let k = 0; k < 2; k++) {
+      const m = groqPick(); if (!m) return null;
+      groqHits.push({ t: Date.now(), m });
+      try { const t = await stt(wav, prompt, lang, 'groq', m); groqCount(ms); return t; } catch (e) {
+        if (e.status !== 429) throw e;
+        const sec = Math.min(3600, Math.max(5, e.retryAfter || 60)); groqWait[m] = Date.now() + sec * 1000;
+        console.log(`[vtr] Groq 한도 (${m}) → ${sec}초 쉼: ${String(e.message).slice(0, 220)}`);
+      }
+    }
+    return null;
+  }
+  function groqCount(ms) { const st = use(); st.groqN = (st.groqN || 0) + 1; st.groqSec = (st.groqSec || 0) + ms / 1000; st.sec += ms / 1000; st.calls++; saveUsage(); }
   const canOpenAI = () => !!process.env.OPENAI_API_KEY && (!useGroq() || process.env.VTR_FALLBACK_OPENAI === '1') && usedYen() < BUDGET();
   let skipLogAt = 0;
   // 이번 말을 어디로 보낼지: Groq(무료) → (허용 시) OpenAI → 없으면 null(건너뜀)
@@ -237,16 +253,19 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     let prov = pickProvider(); if (!prov) return null;
     info.prov = prov;
     try {
+      if (prov === 'groq') {
+        const t = await groqTry(wav, prompt, lang, ms); if (t !== null || !canOpenAI()) return t;
+        info.prov = 'openai'; const o = await stt(wav, prompt, lang, 'openai'); charge(ms); return o;
+      }
       const t = await stt(wav, prompt, lang, prov);
-      prov === 'groq' ? groqCount(ms) : prov === 'soniox' ? sonioxCharge(ms) : charge(ms);
+      prov === 'soniox' ? sonioxCharge(ms) : charge(ms);
       return t;
     } catch (e) {
       if (prov === 'soniox') {   // Soniox 실패 → 이번 말은 Groq(무료)로
         console.error('[vtr] Soniox 실패 → Groq로:', e.message); sonioxFailAt = Date.now();
-        if (useGroq() && groqFree()) { info.prov = 'groq'; const t = await stt(wav, prompt, lang, 'groq'); groqCount(ms); return t; }
+        if (useGroq() && groqFree()) { info.prov = 'groq'; return groqTry(wav, prompt, lang, ms); }
         return null;
       }
-      if (prov === 'groq' && e.status === 429) { groqHits.push(...Array(GROQ_RPM).fill(Date.now())); if (canOpenAI()) { const t = await stt(wav, prompt, lang, 'openai'); charge(ms); return t; } return null; }
       throw e;
     }
   }
@@ -261,8 +280,8 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     const isKoJa = (t) => /[가-힣ぁ-んァ-ヶ一-龠]/.test(t);
     let text = await sttAny(ogg, '', undefined, ms, info);
     if (text === null) return no('limit');
-    // 짧은 말은 못 알아듣거나 다른 언어로 나오는 일이 많음 → 그 사람 언어로 고정해서 한 번 더
-    if (!text || !isKoJa(text)) text = await sttAny(ogg, '', hint === 'ja' ? 'ja' : 'ko', ms, info).catch(() => '');
+    // 다른 언어로 나오면 그 사람 언어로 고정해서 한 번 더. 아무것도 안 나온 건 Soniox 일 때만 (Groq 는 한도가 적어서 아낌)
+    if (text ? !isKoJa(text) : info.prov === 'soniox') text = await sttAny(ogg, '', hint === 'ja' ? 'ja' : 'ko', ms, info).catch(() => '');
     if (!text) return no('empty');
     if (!isKoJa(text)) return no('lang');
     // 「네」「아」 같은 짧은 대답: Whisper(Groq)는 잡음을 이렇게 지어내서 버리지만, Soniox는 진짜 말이라 살림
