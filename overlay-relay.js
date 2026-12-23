@@ -431,7 +431,7 @@ function relay(client) {
       if (!mcAuth(ws, msg)) return;
       const now = Date.now();
       ws._mcWin = ws._mcWin.filter((t) => now - t < 60e3);
-      if (ws._mcWin.length >= 40) return out(ws, { type: 'mc_tr', id: msg.id, error: 'rate' });
+      if (ws._mcWin.length >= 120) return out(ws, { type: 'mc_tr', id: msg.id, error: 'rate' });
       ws._mcWin.push(now);
       const text = String(msg.text || '').slice(0, 300);
       try {
