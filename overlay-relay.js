@@ -399,11 +399,36 @@ function relay(client) {
     // MC_TR: 마크 서버 채팅 번역. .env MC_TR_TOKEN 이 맞으면 {type:'mc_tr', id, text} → {type:'mc_tr', id, target, text}
     const mcToken = process.env.MC_TR_TOKEN || '';
     const sameToken = (a) => { const x = Buffer.from(String(a || '')), y = Buffer.from(mcToken); return mcToken.length >= 16 && x.length === y.length && require('crypto').timingSafeEqual(x, y); };
+    function mcAuth(ws, msg) {
+      if (ws._mc) return true;
+      if (!sameToken(msg.token)) { console.log('[mc-tr] 토큰 틀림'); ws.close(4001, 'bad_token'); return false; }
+      ws._mc = true; clearTimeout(ws._authTimer); ws._mcWin = []; ws._mcV = new Map(); ws._mcVWin = []; console.log('[mc-tr] 마크 서버 연결');
+      return true;
+    }
+    // MC_VTR: 마크 가까이 음성 통역. 한 마디를 여러 조각으로 {type:'mc_vtr', id, d(base64: [길이 2바이트][Opus 패킷]…)} → 마지막 조각에 end:true, lang
+    //         → {type:'mc_vtr', id, text, target, tr} (말이 아니면 text null)
+    const MCV_MAX = 400 * 1024, MCV_LIVE = 24, MCV_RPM = 90;
+    async function onMcVoice(ws, msg) {
+      if (!mcAuth(ws, msg)) return;
+      const id = String(msg.id || '').slice(0, 40), now = Date.now(); if (!id) return;
+      for (const [k, v] of ws._mcV) if (now - v.t > 30e3) ws._mcV.delete(k);   // 끝 조각이 안 온 것 정리
+      let c = ws._mcV.get(id);
+      if (!c) { if (ws._mcV.size >= MCV_LIVE) return out(ws, { type: 'mc_vtr', id, error: 'busy' }); ws._mcV.set(id, c = { t: now, n: 0, b: [] }); }
+      if (msg.d) { const b = Buffer.from(String(msg.d), 'base64'); c.n += b.length; if (c.n > MCV_MAX) { ws._mcV.delete(id); return out(ws, { type: 'mc_vtr', id, error: 'too_big' }); } c.b.push(b); }
+      if (!msg.end) return;
+      ws._mcV.delete(id);
+      ws._mcVWin = ws._mcVWin.filter((t) => now - t < 60e3);
+      if (ws._mcVWin.length >= MCV_RPM) return out(ws, { type: 'mc_vtr', id, error: 'rate' });
+      ws._mcVWin.push(now);
+      const all = Buffer.concat(c.b), packets = [];
+      for (let i = 0; i + 2 <= all.length;) { const n = all.readUInt16BE(i); i += 2; if (!n || i + n > all.length) break; packets.push(all.subarray(i, i + n)); i += n; }
+      try {
+        const r = packets.length && client.mcVoice ? await client.mcVoice(packets, msg.lang === 'ja' ? 'ja' : 'ko') : null;
+        out(ws, { type: 'mc_vtr', id, text: r?.text || null, target: r?.target || null, tr: r?.tr || null });
+      } catch (e) { console.error('[mc-vtr]', e.message); out(ws, { type: 'mc_vtr', id, error: 'fail' }); }
+    }
     async function onMcTr(ws, msg) {
-      if (!ws._mc) {
-        if (!sameToken(msg.token)) { console.log('[mc-tr] 토큰 틀림'); return ws.close(4001, 'bad_token'); }
-        ws._mc = true; clearTimeout(ws._authTimer); ws._mcWin = []; console.log('[mc-tr] 마크 서버 연결');
-      }
+      if (!mcAuth(ws, msg)) return;
       const now = Date.now();
       ws._mcWin = ws._mcWin.filter((t) => now - t < 60e3);
       if (ws._mcWin.length >= 40) return out(ws, { type: 'mc_tr', id: msg.id, error: 'rate' });
@@ -432,6 +457,7 @@ function relay(client) {
             return out(ws, { type: 'oauth_info', enabled: !!clientSecret, clientId: clientId(), redirectUri, scope: 'identify' });
           }
           if (msg.type === 'mc_tr') return void onMcTr(ws, msg);
+          if (msg.type === 'mc_vtr') return void onMcVoice(ws, msg);
           if (ws._mc && msg.type === 'ping') return out(ws, { type: 'pong' });   // MC_TR: 마크 서버 번역 (토큰 인증)
           if (!['auth', 'oauth'].includes(msg.type) || ws._authing) return;
           ws._authing = true;
