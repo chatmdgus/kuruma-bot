@@ -55,3 +55,5 @@
 - [ ] 음성 통역 개선 후보: ① PC GPU Whisper + VAD(말소리 감지)로 헛소리 줄이기, 한도 없음(빙의 중계 경로 활용, PC 켜져 있을 때만) ② VRC Translator처럼 Google 인식 + Whisper 병행해서 고르기 ③ 정확도 최우선이면 OpenAI gpt-4o-transcribe(월 3천 엔대). 이상한 자막 모아서 패턴별로 거르기
 - [ ] 음성 통역 Soniox 한 달 시험 (2026-12-15~2027-01-15쯤): 정확도·비용(`!통역 상태`) 보고 계속 쓸지 결정
 - [x] 마크 서버 가까이 음성 통역: 중계 mc_vtr → voice-tr.js client.mcVoice (Soniox → Groq, DeepL, 월 한도는 디스코드 통역이랑 같이) (MC_VTR, 2026-12-23)
+- [x] 음성 통역 무료 한도: Groq 하루 100번에 맞추고 Cloudflare 무료 인식 예비 길 만들기 (VTR_CF, 2026-12-25)
+- [ ] Cloudflare 인식 켜기: scripts/cf-whisper/README.md 순서대로 (주인 결정), Ogg Opus 를 받는지 실제로 확인

@@ -82,11 +82,27 @@ function toOgg(packets) {
   return { ogg: Buffer.concat(pages), ms: granule / 48, voicedMs: voiced / 48 };
 }
 
-// VTR_GROQ: .env GROQ_API_KEY 있으면 음성 인식은 Groq 무료(whisper-large-v3-turbo). 무료 한도: 분당 20번·하루 2000번·시간당 음성 2시간
+// VTR_GROQ: .env GROQ_API_KEY 있으면 음성 인식은 Groq 무료(whisper-large-v3-turbo). 무료 한도(2026-12-25 응답 헤더로 확인): 모델마다 하루 100번·분당 10번 (예전엔 2000번·20번)
 // 한도에 걸리면 VTR_FALLBACK_OPENAI=1일 때만 OpenAI(유료)로, 아니면 그 말은 건너뜀. VTR_STT=openai면 Groq 안 씀
 const useGroq = () => !!process.env.GROQ_API_KEY && process.env.VTR_STT !== 'openai';
 const GROQ_MODEL = () => process.env.VTR_GROQ_MODEL || 'whisper-large-v3';   // turbo보다 정확, 무료 한도는 같음
-const GROQ_RPM = 19, GROQ_RPD = 1950;
+const GROQ_RPM = 9, GROQ_RPD = 100;   // GROQ_RPD 는 첫 값. 그다음부터는 응답 헤더(x-ratelimit-*)를 따름
+// VTR_CF: Groq 가 막히면 Cloudflare Workers AI whisper 로 (무료 계정은 하루 1만 뉴런, 약 214분. 넘으면 과금이 아니라 오류). Worker 는 scripts/cf-whisper/
+const useCf = () => /^https:/.test(process.env.CF_STT_URL || '') && (process.env.CF_STT_TOKEN || '').length >= 16 && process.env.VTR_STT !== 'openai';
+const CF_DAY_SEC = () => +(process.env.CF_STT_DAY_SEC || 10800);   // 하루에 보낼 소리 길이(초). 무료 양보다 적게 잡아 둠
+const utcDay = () => new Date().toISOString().slice(0, 10);   // Cloudflare 무료 양은 UTC 0시(한국 9시)에 다시 참
+// Whisper는 잡음·숨소리를 "감사합니다."·"아" 같은 말로 지어냄 → 말 없음 확률 높거나 자신 없는 구간은 버림
+const cleanSegments = (segs) => segs.filter((g) => (g.no_speech_prob ?? 0) < 0.5 && (g.avg_logprob ?? 0) > -1.0 && (g.compression_ratio ?? 1) < 2.4).map((g) => String(g.text || '').trim()).join(' ').trim();
+const groqQuota = {};   // 모델 → { limit, left } (Groq 가 알려준 하루 요청 수)
+async function sttCf(audio, language) {
+  const r = await fetch(process.env.CF_STT_URL, {
+    method: 'POST', headers: { Authorization: `Bearer ${process.env.CF_STT_TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ audio: audio.toString('base64'), language }), signal: AbortSignal.timeout(15000),
+  });
+  if (!r.ok) { const body = (await r.text().catch(() => '')).slice(0, 600); const e = new Error(`STT(cf) HTTP ${r.status} ${body}`); e.status = r.status; e.daily = /"daily":true/.test(body); throw e; }
+  const j = await r.json();
+  return Array.isArray(j.segments) && j.segments.length ? cleanSegments(j.segments) : String(j.text || '').trim();
+}
 // VTR_SONIOX: .env SONIOX_API_KEY 있으면 음성 인식은 Soniox(유료, 실시간 $0.12/시간 ≈ 분당 $0.002). 한일 섞인 말에 강하다고 함
 // 실패하거나 월 한도(VTR_BUDGET_YEN, 기본 1500엔)를 넘으면 Groq 무료로. VTR_STT=groq|openai면 Soniox 안 씀
 const useSoniox = () => !!process.env.SONIOX_API_KEY && !['groq', 'openai'].includes(process.env.VTR_STT);
@@ -132,13 +148,10 @@ async function stt(audio, prompt, language, provider = 'openai', model = null) {
     const r = await fetch(groq ? 'https://api.groq.com/openai/v1/audio/transcriptions' : 'https://api.openai.com/v1/audio/transcriptions', {
       method: 'POST', headers: { Authorization: `Bearer ${groq ? process.env.GROQ_API_KEY : process.env.OPENAI_API_KEY}` }, body: fd, signal: ac.signal,
     });
-    if (!r.ok) { const e = new Error(`STT(${provider}) HTTP ${r.status} ${(await r.text().catch(() => '')).slice(0, 150)}`); e.status = r.status; e.retryAfter = +r.headers?.get?.('retry-after') || 0; throw e; }
+    if (groq) { const h = (k) => r.headers?.get?.(`x-ratelimit-${k}-requests`); if (h('limit') && h('remaining')) groqQuota[model || GROQ_MODEL()] = { limit: +h('limit'), left: +h('remaining') }; }
+    if (!r.ok) { const e = new Error(`STT(${provider}) HTTP ${r.status} ${(await r.text().catch(() => '')).slice(0, 600)}`); e.status = r.status; e.retryAfter = +r.headers?.get?.('retry-after') || 0; throw e; }
     const j = await r.json();
-    if (groq && Array.isArray(j.segments)) {
-      // Whisper는 잡음·숨소리를 "감사합니다."·"아" 같은 말로 지어냄 → 말 없음 확률 높거나 자신 없는 구간은 버림
-      const keep = j.segments.filter((g) => (g.no_speech_prob ?? 0) < 0.5 && (g.avg_logprob ?? 0) > -1.0 && (g.compression_ratio ?? 1) < 2.4);
-      return keep.map((g) => String(g.text || '').trim()).join(' ').trim();
-    }
+    if (groq && Array.isArray(j.segments)) return cleanSegments(j.segments);
     return String(j.text || '').trim();
   } finally { clearTimeout(t); }
 }
@@ -221,7 +234,6 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     const now = Date.now(); while (groqHits.length && now - groqHits[0].t > 60e3) groqHits.shift();
     const st = use(), day = new Date(now + 9 * 3600e3).toISOString().slice(0, 10);
     if (st.groqDay !== day) { st.groqDay = day; st.groqN = 0; }
-    if (st.groqN >= GROQ_RPD * 2) return null;
     return groqModels().find((m) => !(groqWait[m] > now) && groqHits.filter((h) => h.m === m).length < GROQ_RPM) || null;
   }
   const groqFree = () => !!groqPick();
@@ -233,38 +245,63 @@ module.exports = function voiceTr(client, { tRules, tts }) {
       try { const t = await stt(wav, prompt, lang, 'groq', m); groqCount(ms); return t; } catch (e) {
         if (e.status !== 429) throw e;
         const sec = Math.min(3600, Math.max(5, e.retryAfter || 60)); groqWait[m] = Date.now() + sec * 1000;
-        console.log(`[vtr] Groq 한도 (${m}) → ${sec}초 쉼: ${String(e.message).slice(0, 220)}`);
+        console.log(`[vtr] Groq 한도 (${m}) → ${sec}초 쉼: ${String(e.message).slice(0, 700)}`);
       }
     }
     return null;
   }
   function groqCount(ms) { const st = use(); st.groqN = (st.groqN || 0) + 1; st.groqSec = (st.groqSec || 0) + ms / 1000; st.sec += ms / 1000; st.calls++; saveUsage(); }
-  const canOpenAI = () => !!process.env.OPENAI_API_KEY && (!useGroq() || process.env.VTR_FALLBACK_OPENAI === '1') && usedYen() < BUDGET();
+  // VTR_CF: 오늘 쓴 소리 길이를 세고, 무료 양이 끝났다고 하면 길게 쉼
+  let cfWait = 0;
+  const cfSec = () => { const st = use(); if (st.cfDay !== utcDay()) { st.cfDay = utcDay(); st.cfSec = 0; } return st.cfSec || 0; };
+  const cfFree = () => useCf() && Date.now() > cfWait && cfSec() < CF_DAY_SEC();
+  async function cfTry(wav, lang, ms) {
+    try {
+      const t = await sttCf(wav, lang); cfSec();
+      const st = use(); st.cfSec += ms / 1000; st.sec += ms / 1000; st.calls++; saveUsage(); return t;
+    } catch (e) {
+      cfWait = e.daily ? Math.min(Date.parse(utcDay()) + 86400e3, Date.now() + 3600e3) : Date.now() + 60e3;   // 다시 차는 때가 늦는다는 말이 있어서 1시간마다 한 번 물어봄
+      console.log(`[vtr] Cloudflare 인식 실패 → ${Math.round((cfWait - Date.now()) / 1000)}초 쉼: ${e.message}`);
+      return null;
+    }
+  }
+  // 무료 인식기 차례로: Groq → Cloudflare. 다 막혔으면 null
+  async function freeTry(wav, prompt, lang, ms, info) {
+    if (useGroq() && groqFree()) {
+      info.prov = 'groq';
+      try { const t = await groqTry(wav, prompt, lang, ms); if (t !== null) return t; } catch (e) {
+        if (!cfFree()) throw e;
+        console.error('[vtr] Groq 실패 → Cloudflare로:', e.message);
+      }
+    }
+    if (!cfFree()) return null;
+    info.prov = 'cf'; return cfTry(wav, lang, ms);
+  }
+  const canOpenAI = () => !!process.env.OPENAI_API_KEY && ((!useGroq() && !useCf()) || process.env.VTR_FALLBACK_OPENAI === '1') && usedYen() < BUDGET();
   let skipLogAt = 0;
-  // 이번 말을 어디로 보낼지: Groq(무료) → (허용 시) OpenAI → 없으면 null(건너뜀)
+  // 이번 말을 어디로 보낼지: 무료(Groq → Cloudflare) → (허용 시) OpenAI → 없으면 null(건너뜀)
   function pickProvider() {
     if (canSoniox() && Date.now() - sonioxFailAt > 60e3) return 'soniox';   // 실패하면 1분 동안은 Groq로
-    if (useGroq() && groqFree()) return 'groq';
+    if ((useGroq() && groqFree()) || cfFree()) return 'free';
     if (canOpenAI()) return 'openai';
-    if (Date.now() - skipLogAt > 60e3) { skipLogAt = Date.now(); console.log('[vtr] Groq 무료 한도(분당/하루) 걸림 → 이번 말은 건너뜀'); }
+    if (Date.now() - skipLogAt > 60e3) { skipLogAt = Date.now(); console.log('[vtr] 무료 한도(분당/하루) 걸림 → 이번 말은 건너뜀'); }
     return null;
   }
   async function sttAny(wav, prompt, lang, ms, info = {}) {   // info.prov: 실제로 쓴 인식기
     let prov = pickProvider(); if (!prov) return null;
     info.prov = prov;
     try {
-      if (prov === 'groq') {
-        const t = await groqTry(wav, prompt, lang, ms); if (t !== null || !canOpenAI()) return t;
+      if (prov === 'free') {
+        const t = await freeTry(wav, prompt, lang, ms, info); if (t !== null || !canOpenAI()) return t;
         info.prov = 'openai'; const o = await stt(wav, prompt, lang, 'openai'); charge(ms); return o;
       }
       const t = await stt(wav, prompt, lang, prov);
       prov === 'soniox' ? sonioxCharge(ms) : charge(ms);
       return t;
     } catch (e) {
-      if (prov === 'soniox') {   // Soniox 실패 → 이번 말은 Groq(무료)로
-        console.error('[vtr] Soniox 실패 → Groq로:', e.message); sonioxFailAt = Date.now();
-        if (useGroq() && groqFree()) { info.prov = 'groq'; return groqTry(wav, prompt, lang, ms); }
-        return null;
+      if (prov === 'soniox') {   // Soniox 실패 → 이번 말은 무료로
+        console.error('[vtr] Soniox 실패 → 무료로:', e.message); sonioxFailAt = Date.now();
+        return freeTry(wav, prompt, lang, ms, info);
       }
       throw e;
     }
@@ -274,8 +311,10 @@ module.exports = function voiceTr(client, { tRules, tts }) {
   const mcRecent = [];   // 번역 문맥용 직전 말 3개 (메모리에만, 2분 지난 건 버림)
   client.mcVoice = async (packets, hint) => {
     const { ogg, ms, voicedMs } = toOgg(packets);
-    const info = {}, no = (why) => ({ text: null, why, prov: info.prov });   // MC_SHORT: 버린 이유도 돌려줌 (마크 쪽 상태 보기용, 내용은 안 남김)
-    if (voicedMs < 350) return no('short');
+    const info = {}, bytes = packets.reduce((n, p) => n + p.length, 0);
+    const no = (why) => { if (why !== 'limit') console.log(`[mc-vtr] 버림 ${why} · ${(voicedMs / 1000).toFixed(1)}초 · ${(bytes * 8 / Math.max(1, ms)).toFixed(0)}kbps · ${info.prov || '안 보냄'}`); return { text: null, why, prov: info.prov }; };   // MC_SHORT: 버린 이유도 돌려줌 (마크 쪽 상태 보기용, 내용은 안 남김)
+    // VTR_SAVE: Groq 무료(하루 200번)밖에 없으면 0.6초 안 되는 소리는 안 보냄 (거의 「네」「아」라 받아도 버림)
+    if (voicedMs < (canSoniox() || cfFree() ? 350 : MIN_MS)) return no('short');
     const t0 = Date.now();
     const isKoJa = (t) => /[가-힣ぁ-んァ-ヶ一-龠]/.test(t);
     let text = await sttAny(ogg, '', undefined, ms, info);
@@ -292,7 +331,7 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     tRules.setContext?.(text, mcRecent.map((x) => x.text).join('\n'));
     mcRecent.push({ t: t1, text });
     const tr = await tRules.noCompare(() => tRules.translate(text, target, process.env.VTR_GPT !== '1'));
-    console.log(`[mc-vtr] ${(ms / 1000).toFixed(1)}초 음성 → 인식 ${t1 - t0}ms, 번역 ${Date.now() - t1}ms`);
+    console.log(`[mc-vtr] ${(ms / 1000).toFixed(1)}초 음성 → ${info.prov} 인식 ${t1 - t0}ms, 번역 ${Date.now() - t1}ms`);
     return { text, target, tr: tr || '', prov: info.prov };
   };
   const creditLeft = () => Math.max(0, +(process.env.LLM_CREDIT_USD || 5) - (tRules.llmShared?.state?.().total || 0));
@@ -300,7 +339,7 @@ module.exports = function voiceTr(client, { tRules, tts }) {
   async function handle(s, userId, packets, endAt) {
     const { ogg: wav, ms, voicedMs } = toOgg(packets);
     if (voicedMs < MIN_MS) { use().skipped++; return; }
-    if (!useGroq() && !useSoniox() && usedYen() >= BUDGET()) {
+    if (!useGroq() && !useCf() && !useSoniox() && usedYen() >= BUDGET()) {
       return endSession(s.guildId, `💸 이번 달 음성 통역 한도(${BUDGET()}엔)를 다 써서 멈춤\n-# 今月の音声通訳の上限に達したので停止します`);
     }
     const t0 = Date.now();
@@ -466,7 +505,7 @@ module.exports = function voiceTr(client, { tRules, tts }) {
       let s = sessions.get(m.guild.id);
       if (STATUS.includes(a)) {
         const st = use(); const avg = lat.length ? (lat.reduce((x, y) => x + y, 0) / lat.length / 1000).toFixed(1) : '-';
-        return m.reply({ allowedMentions: { parse: [] }, content: `🎙️ ${s ? `<#${s.channelId}>에서 통역 중 (${s.all ? '전원, ' : ''}${s.users.size}명)` : '통역 꺼짐'}\n이번 달 ${(st.sec / 60).toFixed(1)}분 · ${st.calls}번 · 약 ${usedYen().toFixed(0)}엔 / 한도 ${BUDGET()}엔 · 평균 지연 ${avg}초\n음성 인식: ${canSoniox() ? `Soniox 유료 (이번 달 ${((st.sonioxSec || 0) / 60).toFixed(0)}분)` : useSoniox() ? 'Soniox 한도 넘음 → Groq 무료' : useGroq() ? `Groq 무료 (오늘 ${st.groqDay === new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10) ? st.groqN || 0 : 0}/${GROQ_RPD}번${process.env.VTR_FALLBACK_OPENAI === '1' ? ', 한도 넘으면 OpenAI' : ''})` : 'OpenAI 유료'} · OpenAI 남은 크레딧 약 $${creditLeft().toFixed(2)}` });
+        return m.reply({ allowedMentions: { parse: [] }, content: `🎙️ ${s ? `<#${s.channelId}>에서 통역 중 (${s.all ? '전원, ' : ''}${s.users.size}명)` : '통역 꺼짐'}\n이번 달 ${(st.sec / 60).toFixed(1)}분 · ${st.calls}번 · 약 ${usedYen().toFixed(0)}엔 / 한도 ${BUDGET()}엔 · 평균 지연 ${avg}초\n음성 인식: ${canSoniox() ? `Soniox 유료 (이번 달 ${((st.sonioxSec || 0) / 60).toFixed(0)}분)` : useSoniox() ? 'Soniox 한도 넘음 → Groq 무료' : useGroq() ? `Groq 무료 (오늘 ${st.groqDay === new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10) ? st.groqN || 0 : 0}번 씀, 남은 횟수 ${groqModels().map((m) => (groqQuota[m] ? `${groqQuota[m].left}/${groqQuota[m].limit}` : `?/${GROQ_RPD}`)).join(' + ')}${useCf() ? ` · Cloudflare 무료 ${(cfSec() / 60).toFixed(0)}/${(CF_DAY_SEC() / 60).toFixed(0)}분` : ''}${process.env.VTR_FALLBACK_OPENAI === '1' ? ', 한도 넘으면 OpenAI' : ''})` : 'OpenAI 유료'} · OpenAI 남은 크레딧 약 $${creditLeft().toFixed(2)}` });
       }
       // 전원 모드에선 누구나 자기만 빼기/다시 넣기 가능
       if (s?.all && !ALL.includes(a) && !OFF.includes(a) && m.member?.voice?.channelId === s.channelId) {
