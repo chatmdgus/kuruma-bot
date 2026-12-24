@@ -538,7 +538,9 @@ async function translate(text, target, _deeplOnly) {
     });
     if (!res.ok) throw new Error(`DeepL HTTP ${res.status} ${(await res.text().catch(() => '')).slice(0, 150)}`); // DL400: 원인 보려고 응답 본문 일부
     const j = await res.json();
-    let out = unescXml(stripTags(j.translations[0].text)).trim();
+    let raw = j.translations[0].text;
+    if (target === 'KO') raw = raw.replace(/(상|짱|쿤)<\/x>\s?(?:님|씨)(?![가-힣]{2})/g, '$1</x>'); // SANG_NIM: さん을 상으로 바꿔 둔 이름 뒤에 DeepL이 님/씨를 또 붙임 (~상님, ~상 씨는)
+    let out = unescXml(stripTags(raw)).trim();
     if (target === 'JA') out = out.replace(/([一-龠々ァ-ヶー])だ(?=[。！!]?$)/gm, '$1'); // DA_END: 명사+だ로 끝나는 딱딱한 말투 정리
     if (target === 'JA') out = out.replace(/人[はが]?いるか([？?])(?=$)/gm, '人いる$1'); // RECRUIT_IRU: 모집 끝 "~人はいるか？" 딱딱함 → "~人いる？"
     return applyPronoun(out, target, text);
