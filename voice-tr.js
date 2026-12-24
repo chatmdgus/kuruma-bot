@@ -41,8 +41,10 @@ const lat = [];   // 최근 지연(말 끝 → 자막) 기록, 상태 보기용
 
 // 음성 인식 결과로 자주 나오는 헛소리(무음·잡음일 때)
 // 혼자 나오면 거의 다 잡음을 잘못 들은 것 (Whisper 단골 헛소리·추임새)
-const FILLER = /^(감사합니다|고맙습니다|감사해요|아+|어+|음+|으+|네|예|응|오|와|ありがとうございます|ありがとうございました|はい|うん|あ+|え+|おお|ん+|お疲れ様でした|ご視聴ありがとうございました)[.。!！?？…~ー\s]*$/;
-const HALLU = /자막\s*(제공|by)|字幕(提供|作成|by)|시청해\s*주셔서|구독과\s*좋아요|구독\s*부탁|MBC\s*뉴스|ご視聴ありがとう|チャンネル登録|^[.。…\s]*$/;
+const FILLER = /^(감사합니다|아멘|고맙습니다|감사해요|아+|어+|음+|으+|네|예|응|오|와|ありがとうございます|ありがとうございました|はい|うん|あ+|え+|おお|ん+|お疲れ様でした|ご視聴ありがとうございました)[.。!！?？…~ー\s]*$/;
+const HALLU = /자막\s*(제공|by)|字幕(提供|作成|by)|시청해\s*주셔서|구독과\s*좋아요|구독\s*부탁|MBC\s*뉴스|ご視聴ありがとう|チャンネル登録|다음\s*(영상|시간)에\s*(서\s*)?만나|(次|また次)の(動画|映像)で(お会い|会い)|^[.。…\s]*$/;
+// VTR_STOCK: 잡음일 때 나오는 영어 상투어. 언어를 정해 다시 물으면 한국어·일본어 말을 지어내서 다시 안 물음 (횟수도 아낌)
+const STOCK = /^\W*(you|thank you( very much| so much)?|thanks( for watching)?|bye([ -]bye)?|oh|okay|ok|hmm+|uh|um|ah|yeah|(i'll )?see you( next time| in the next video)?|the end|субтитры.*)\W*$/i;
 
 // VTR_OGG: 받은 Opus 패킷을 풀지 않고 그대로 Ogg 파일로 묶어서 보냄.
 // (예전엔 opusscript로 풀었는데, 이상한 패킷 하나에 wasm이 assert로 죽으면 그 뒤로 전부 못 풀었음)
@@ -87,12 +89,13 @@ function toOgg(packets) {
 const useGroq = () => !!process.env.GROQ_API_KEY && process.env.VTR_STT !== 'openai';
 const GROQ_MODEL = () => process.env.VTR_GROQ_MODEL || 'whisper-large-v3';   // turbo보다 정확, 무료 한도는 같음
 const GROQ_RPM = 9, GROQ_RPD = 100;   // GROQ_RPD 는 첫 값. 그다음부터는 응답 헤더(x-ratelimit-*)를 따름
-// VTR_CF: Groq 가 막히면 Cloudflare Workers AI whisper 로 (무료 계정은 하루 1만 뉴런, 약 214분. 넘으면 과금이 아니라 오류). Worker 는 scripts/cf-whisper/
+// VTR_CF: CF_STT_URL 이 있으면 Cloudflare Workers AI whisper turbo 먼저, 하루 몫을 다 쓰거나 실패하면 Groq. 없으면 Groq 만. Worker 는 scripts/cf-whisper/
 const useCf = () => /^https:/.test(process.env.CF_STT_URL || '') && (process.env.CF_STT_TOKEN || '').length >= 16 && process.env.VTR_STT !== 'openai';
-const CF_DAY_SEC = () => +(process.env.CF_STT_DAY_SEC || 10800);   // 하루에 보낼 소리 길이(초). 무료 양보다 적게 잡아 둠
+const CF_DAY_SEC = () => +(process.env.CF_STT_DAY_SEC || 6400);   // 하루에 보낼 소리 길이(초). 무료 하루 1만 뉴런 가운데 5천은 게임방 채팅 번역 몫 → 5천 ÷ 분당 46.63 = 107분
 const utcDay = () => new Date().toISOString().slice(0, 10);   // Cloudflare 무료 양은 UTC 0시(한국 9시)에 다시 참
-// Whisper는 잡음·숨소리를 "감사합니다."·"아" 같은 말로 지어냄 → 말 없음 확률 높거나 자신 없는 구간은 버림
-const cleanSegments = (segs) => segs.filter((g) => (g.no_speech_prob ?? 0) < 0.5 && (g.avg_logprob ?? 0) > -1.0 && (g.compression_ratio ?? 1) < 2.4).map((g) => String(g.text || '').trim()).join(' ').trim();
+// Whisper는 잡음·숨소리를 "감사합니다."·"아" 같은 말로 지어냄 → 자신 없는 구간은 버림
+// VTR_NSP: 말 없음 확률만 보고 버리면 멀쩡한 일본어도 많이 버려져서(시험 132개 중 26개), 자신까지 낮을 때만 버림(4개)
+const cleanSegments = (segs) => segs.filter((g) => !((g.no_speech_prob ?? 0) > 0.5 && (g.avg_logprob ?? 0) < -0.5) && (g.avg_logprob ?? 0) > -1.0 && (g.compression_ratio ?? 1) < 2.4).map((g) => String(g.text || '').trim()).join(' ').trim();
 const groqQuota = {};   // 모델 → { limit, left } (Groq 가 알려준 하루 요청 수)
 async function sttCf(audio, language) {
   const r = await fetch(process.env.CF_STT_URL, {
@@ -257,29 +260,24 @@ module.exports = function voiceTr(client, { tRules, tts }) {
   const cfFree = () => useCf() && Date.now() > cfWait && cfSec() < CF_DAY_SEC();
   async function cfTry(wav, lang, ms) {
     try {
-      const t = await sttCf(wav, lang); cfSec();
-      const st = use(); st.cfSec += ms / 1000; st.sec += ms / 1000; st.calls++; saveUsage(); return t;
+      cfSec(); const st = use(); st.cfSec += ms / 1000; saveUsage();   // 실패해도 뉴런은 썼을 수 있어서 보내기 전에 셈
+      const t = await sttCf(wav, lang);
+      const s2 = use(); s2.sec += ms / 1000; s2.calls++; saveUsage(); return t;
     } catch (e) {
       cfWait = e.daily ? Math.min(Date.parse(utcDay()) + 86400e3, Date.now() + 3600e3) : Date.now() + 60e3;   // 다시 차는 때가 늦는다는 말이 있어서 1시간마다 한 번 물어봄
       console.log(`[vtr] Cloudflare 인식 실패 → ${Math.round((cfWait - Date.now()) / 1000)}초 쉼: ${e.message}`);
       return null;
     }
   }
-  // 무료 인식기 차례로: Groq → Cloudflare. 다 막혔으면 null
+  // 무료 인식기 차례로: Cloudflare → Groq. 다 막혔으면 null
   async function freeTry(wav, prompt, lang, ms, info) {
-    if (useGroq() && groqFree()) {
-      info.prov = 'groq';
-      try { const t = await groqTry(wav, prompt, lang, ms); if (t !== null) return t; } catch (e) {
-        if (!cfFree()) throw e;
-        console.error('[vtr] Groq 실패 → Cloudflare로:', e.message);
-      }
-    }
-    if (!cfFree()) return null;
-    info.prov = 'cf'; return cfTry(wav, lang, ms);
+    if (cfFree()) { info.prov = 'cf'; const t = await cfTry(wav, lang, ms); if (t !== null) return t; }
+    if (!useGroq() || !groqFree()) return null;
+    info.prov = 'groq'; return groqTry(wav, prompt, lang, ms);
   }
   const canOpenAI = () => !!process.env.OPENAI_API_KEY && ((!useGroq() && !useCf()) || process.env.VTR_FALLBACK_OPENAI === '1') && usedYen() < BUDGET();
   let skipLogAt = 0;
-  // 이번 말을 어디로 보낼지: 무료(Groq → Cloudflare) → (허용 시) OpenAI → 없으면 null(건너뜀)
+  // 이번 말을 어디로 보낼지: 무료(Cloudflare → Groq) → (허용 시) OpenAI → 없으면 null(건너뜀)
   function pickProvider() {
     if (canSoniox() && Date.now() - sonioxFailAt > 60e3) return 'soniox';   // 실패하면 1분 동안은 Groq로
     if ((useGroq() && groqFree()) || cfFree()) return 'free';
@@ -320,6 +318,7 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     let text = await sttAny(ogg, '', undefined, ms, info);
     if (text === null) return no('limit');
     // 다른 언어로 나오면 그 사람 언어로 고정해서 한 번 더. 아무것도 안 나온 건 Soniox 일 때만 (Groq 는 한도가 적어서 아낌)
+    if (STOCK.test(text)) return no('filler');
     if (text ? !isKoJa(text) : info.prov === 'soniox') text = await sttAny(ogg, '', hint === 'ja' ? 'ja' : 'ko', ms, info).catch(() => '');
     if (!text) return no('empty');
     if (!isKoJa(text)) return no('lang');
@@ -350,6 +349,7 @@ module.exports = function voiceTr(client, { tRules, tts }) {
     const t1 = Date.now();
     // VTR_KOJA: 한국어·일본어만. 다른 언어로 나오면(짧은 말을 체코어·중국어 등으로 착각) 그 사람 언어로 고정해서 한 번 더
     const isKoJa = (t) => /[가-힣ぁ-んァ-ヶ]/.test(t);
+    if (STOCK.test(text)) return;
     if (text && !isKoJa(text)) {
       const lang = langOf(s, userId);
       const again = await sttAny(wav, prompt, lang, ms).catch(() => '');

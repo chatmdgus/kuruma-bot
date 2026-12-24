@@ -136,6 +136,7 @@ function splitLaughJong(s) {
 }
 
 function preKO(s) {
+  s = s.replace(/(?<![가-힣])(?:피|체력)(?:이|가|는|도)?\s*(한|두|세|네|다섯|여섯|일곱|여덟|아홉|몇|반|\d+)\s*칸/g, (m, n) => (n === '반' ? '하트 반 개' : `하트 ${n} 개`)); // HP_KAN: 피 두 칸을 DeepL이 血が2マス로
   s = splitLaughJong(s);
   s = s.replace(/(ㅋ{2,})[키크큐킥](?=[\sㅠㅜ!?.~～]|$)/g, '$1ㅋ'); // LAUGH_TAIL: ㅋㅋㅋ키/큐 끝 음절을 DeepL이 キ/キュー로 남김
   s = s.replace(/(?:ㅋ+ㄱ(?=ㅋ))+ㅋ+ㄱ?(?!ㄱ)/g, (m) => m.replace(/ㄱ/g, 'ㅋ')); // LAUGH_KG: ㅋㄱㅋㄱ를 DeepL이 wㄱwㄱ로
@@ -167,6 +168,8 @@ function preKO(s) {
 }
 
 function preJA(s) {
+  s = s.replace(/そっち(?:に|へ)?(?=(?:行|い)[くっきこけ])/g, () => X('그쪽으로')); // SOTCHI: 듣는 사람 쪽인데 DeepL이 저쪽으로
+  s = s.replace(/((?:先に|そろそろ|眠いから|眠いし|今日は)[、\s]*(?:もう)?)落ち(?=る(?:ね|わ|よ|から|[。！!〜～\s]|$)|ます)/g, (m, a) => a + '抜け'); // OCHIRU: 먼저 나감(접속 종료)을 DeepL이 잘게/떨어질게로
   s = s.replace(/[wｗ]{2,}/g, (m) => X('ㅋ'.repeat(Math.min(m.length + 1, 8))));
   s = s.replace(/([ぁ-んァ-ヶ一-龠ー!！?？])[wｗ](?=$|\s)/g, '$1' + X('ㅋㅋ'));
   for (const [ko, jas] of namePairs)
