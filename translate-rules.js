@@ -137,6 +137,7 @@ function splitLaughJong(s) {
 }
 
 function preKO(s) {
+  s = s.replace(/(?<![가-힣])(?:피|체력)(?:이|가|는|도)?\s*(한|두|세|네|다섯|여섯|일곱|여덟|아홉|몇|반|\d+)\s*칸/g, (m, n) => (n === '반' ? '하트 반 개' : `하트 ${n} 개`)); // HP_KAN: 피 두 칸을 DeepL이 血が2マス로
   s = splitLaughJong(s);
   s = s.replace(/(ㅋ{2,})[키크큐킥](?=[\sㅠㅜ!?.~～]|$)/g, '$1ㅋ'); // LAUGH_TAIL: ㅋㅋㅋ키/큐 끝 음절을 DeepL이 キ/キュー로 남김
   s = s.replace(/(?:ㅋ+ㄱ(?=ㅋ))+ㅋ+ㄱ?(?!ㄱ)/g, (m) => m.replace(/ㄱ/g, 'ㅋ')); // LAUGH_KG: ㅋㄱㅋㄱ를 DeepL이 wㄱwㄱ로
@@ -168,6 +169,8 @@ function preKO(s) {
 }
 
 function preJA(s) {
+  s = s.replace(/そっち(?:に|へ)?(?=(?:行|い)[くっきこけ])/g, () => X('그쪽으로')); // SOTCHI: 듣는 사람 쪽인데 DeepL이 저쪽으로
+  s = s.replace(/((?:先に|そろそろ|眠いから|眠いし|今日は)[、\s]*(?:もう)?)落ち(?=る(?:ね|わ|よ|から|[。！!〜～\s]|$)|ます)/g, (m, a) => a + '抜け'); // OCHIRU: 먼저 나감(접속 종료)을 DeepL이 잘게/떨어질게로
   s = s.replace(/[wｗ]{2,}/g, (m) => X('ㅋ'.repeat(Math.min(m.length + 1, 8))));
   s = s.replace(/([ぁ-んァ-ヶ一-龠ー!！?？])[wｗ](?=$|\s)/g, '$1' + X('ㅋㅋ'));
   for (const [ko, jas] of namePairs)
@@ -539,7 +542,9 @@ async function translate(text, target, _deeplOnly) {
     });
     if (!res.ok) throw new Error(`DeepL HTTP ${res.status} ${(await res.text().catch(() => '')).slice(0, 150)}`); // DL400: 원인 보려고 응답 본문 일부
     const j = await res.json();
-    let out = unescXml(stripTags(j.translations[0].text)).trim();
+    let raw = j.translations[0].text;
+    if (target === 'KO') raw = raw.replace(/(상|짱|쿤)<\/x>\s?(?:님|씨)(?![가-힣]{2})/g, '$1</x>'); // SANG_NIM: さん을 상으로 바꿔 둔 이름 뒤에 DeepL이 님/씨를 또 붙임 (~상님, ~상 씨는)
+    let out = unescXml(stripTags(raw)).trim();
     if (target === 'JA') out = out.replace(/([一-龠々ァ-ヶー])だ(?=[。！!]?$)/gm, '$1'); // DA_END: 명사+だ로 끝나는 딱딱한 말투 정리
     if (target === 'JA') out = out.replace(/人[はが]?いるか([？?])(?=$)/gm, '人いる$1'); // RECRUIT_IRU: 모집 끝 "~人はいるか？" 딱딱함 → "~人いる？"
     return applyPronoun(out, target, text);
