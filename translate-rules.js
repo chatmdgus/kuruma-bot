@@ -24,6 +24,13 @@ const KO_ONLY = [
   [/(?<=^\s*(?:&lt;@!?\d+&gt;\s*)?)(?:네+|넹|넵)(?=[\s.~!…]*$)/g, 'はい'], // NE_HAI: 단독 네/넹을 DeepL이 반말 うん으로
   [/(?<![가-힣])마크(?=\s|$|서버|스킨|채널|[도는를은이가랑에하할해만좀][^가-힣]?|[!?.~…ㅋ])/g, 'マイクラ'], // MAIKURA: 마크(마인크래프트)를 DeepL이 Mark/マーク로 (덴마크·랜드마크는 앞 글자 확인으로 제외)
   [/(?<![가-힣/])야생(?=\s*(?:서버|상점|목표|월드|맵)|만?\s*(?:한|하|때려)|에(?:서|도|는)?(?![가-힣])|[은는이을도]?(?=[\s.~!?…ㅋ]|$)(?!\s*(?:동물|포켓몬|몬스터|몹|짐승|버섯|늑대|고양이|곰|말|새|멧돼지)))/g, 'サバイバル'], // YASAENG: 마크 야생(서버)을 DeepL이 野原/ワイルド/『野生の人々』로 (4건)
+  [/(?<![가-힣])날탈/g, '飛行マウント'], // NALTAL: 날탈(나는 탈것)을 DeepL이 ナルタル로 (3건)
+  [/(?<![가-힣])개밤티/g, 'めっちゃダサいやつ'], [/밤티/g, 'ダサいやつ'], // BAMTI: 밤티(못생김)를 DeepL이 バムティ/パジャマ로 (5건)
+  [/(?<![가-힣])요코세(?![가-힣])/g, 'よこせ'], // YOKOSE: DeepL ヨコセ (2건)
+  [/(?<![가-힣])야르(?![가-힣])/g, 'やったー'], // YAREU: 신난다는 뜻 야르를 DeepL이 ヤル/ヤァ로 (2건)
+  [/(?<![가-힣])인벤(?!토리)/g, 'インベントリ'], // INVEN: DeepL インベン (2건)
+  [/(?<![가-힣])다곡/g, 'ダイヤのツルハシ'], // DAGOK: 마크 다이아 곡괭이를 DeepL이 多曲/ダゴク로 (2건)
+  [/(?<![가-힣])수선(?=\s*(?:삽|팝|책|인챈|있어야|붙))/g, '修繕エンチャント'], // SUSEON: 마크 수선 인챈트를 DeepL이 修理로 (2건)
   [/(?<![가-힣])부평(?!초)/g, '富平'], // BUPYEONG: DeepL プピョン (3건)
   [/(?<![가-힣])오앙(?=[ ~.!?…]|$)/g, 'わあ'], // OANG: 감탄사 오앙을 DeepL이 オアン으로 음역 (3건)
   [/(?<![가-힣])[제재]미나이/g, 'Gemini'], // GEMINI_KO: 제미나이/재미나이를 DeepL이 ジェミナイ/マナさん으로 (2건)
@@ -162,6 +169,12 @@ function preKO(s) {
   s = s.replace(/미아내/g, '미안해'); // MIANAE: 미안해 장난 표기 미아내를 DeepL이 ミア内/迷子로 오역
   s = s.replace(/들켯/g, '들켰'); // DEULKYEOT: 들켰 오타 들켯을 DeepL이 覗いた로 오역
   s = s.replace(/(?<=[해돼줘아어세죠네게래워와봐져때듯])용(?![가-힣A-Za-z0-9])/g, '요').replace(/(?<=[세네]|[가-힣][어아예나고])여(?![가-힣A-Za-z0-9])/g, '요') /* YEO_YO: ~세여/~네여도 요로 (DeepL이 来い/な 반말로) */ /* YEO_YO2: ~했어여/좋아여/뭐예여도 (DeepL お疲れだ/いいよ 반말 3건) */.replace(/니다용(?![가-힣A-Za-z0-9])/g, '니다').replace(/(?<=[가-힣])니당(?![가-힣A-Za-z0-9])/g, '니다').replace(/(?<=드)려용(?![가-힣A-Za-z0-9])/g, '려요'); /* NAYEO: ~나여/~려고여도 (DeepL やるのか/と思う 반말 2건) */ /* YONG_TTAE: 어때용/~일듯용도 (DeepL どう？/無理そうだ 반말 2건) */ /* NIDANG: ~습니당/~드려용도 (DeepL 了解した/おめでとう 반말 2건) */ // YONG_YO: 애교 어미 ~용을 DeepL이 반말(いいんだ/お願いするよ/いいよ)로
+  s = s.replace(/밤틴(?=데|가|거|듯)/g, '밤티인'); // BAMTI2
+  s = s.replace(/[.][/][가-힣]+(?![가-힣])/g, (c) => X(c)); // CMD_KEEP: ./야생목표 같은 게임 명령어까지 번역되던 것 (2건)
+  s = s.replace(/(?<![가-힣])킵인벤(?!토리)/g, () => X('キープインベントリ')); // INVEN2
+  s = s.replace(/(?<!오줌\s*|똥\s*|[가-힣])(개|존나\s*|ㅈㄴ\s*)?지(린다|리죠|리긴)/g, (_m, g, e) => (g ? '진짜 ' : '') + '대단' + ({ 린다: '하다', 리죠: '하죠', 리긴: '하긴 ' })[e]); // JIRI: 지린다/지리죠를 DeepL이 うんちをする/ジリジョ로 (4건)
+  s = s.replace(/(?<![가-힣])(?:개|ㅈ|ㅈㄴ\s*)간지(네|남|난다|나네)/g, (_m, e) => '진짜 멋있' + ({ 네: '네', 남: '음', 난다: '다', 나네: '네' })[e]); // GANJI: 개간지네를 DeepL이 開拓地/カッコいい男로 (2건)
+  s = s.replace(/(?<![가-힣])개커(?![가-힣])/g, '엄청 커').replace(/(?<![가-힣])개오바(?![가-힣])/g, '진짜 너무해'); // GAE_PRE: 개커/개오바를 DeepL이 ガッカー/ガオバ로 음역 (2건)
   s = s.replace(/미쳣/g, '미쳤'); // MICHYEOT: 미쳤 오타 미쳣을 DeepL이 ミチェジ로 음역 // KIYEO: 귀여운 오타 기여운/기여웡을 DeepL이 キユン/キ・ヨウォン으로 음역
   s = s.replace(/하실\s*분(?=(?:\s|[~～!.]|<x>[^<]*<\/x>)*$)/g, '하실 분 있나요?'); // RECRUIT_Q2: 끝이 "하실 분"이면 DeepL이 "~する人"로 끊김
   for (const [re, ja] of KO_ONLY) s = s.replace(re, () => X(ja));
@@ -541,6 +554,16 @@ async function translate(text, target, _deeplOnly) {
     if (!res.ok) throw new Error(`DeepL HTTP ${res.status} ${(await res.text().catch(() => '')).slice(0, 150)}`); // DL400: 원인 보려고 응답 본문 일부
     const j = await res.json();
     let out = unescXml(stripTags(j.translations[0].text)).trim();
+    if (!out) { // DL_EMPTY: 태그 섞인 짧은 문장에 DeepL이 빈 문자열을 줄 때가 있어서, 태그 없이 원문으로 한 번 더
+      const r2 = await fetch('https://api-free.deepl.com/v2/translate', {
+        method: 'POST',
+        headers: { Authorization: `DeepL-Auth-Key ${process.env.DEEPL_API_KEY}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...body, text: [escXml(text)] }),
+        signal: ac.signal,
+      });
+      if (r2.ok) out = unescXml(stripTags((await r2.json()).translations[0].text)).trim();
+      if (!out) throw new Error('DeepL 빈 응답');
+    }
     if (target === 'JA') out = out.replace(/([一-龠々ァ-ヶー])だ(?=[。！!]?$)/gm, '$1'); // DA_END: 명사+だ로 끝나는 딱딱한 말투 정리
     if (target === 'JA') out = out.replace(/人[はが]?いるか([？?])(?=$)/gm, '人いる$1'); // RECRUIT_IRU: 모집 끝 "~人はいるか？" 딱딱함 → "~人いる？"
     return applyPronoun(out, target, text);
