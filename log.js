@@ -15,7 +15,7 @@ const save = () => { try { fs.writeFileSync(STATE, JSON.stringify(st)); } catch 
 
 const C = { join: 0x57f287, leave: 0xed4245, del: 0xed4245, edit: 0xfee75c, role: 0x5865f2, nick: 0x5865f2, voice: 0x99aab5, ban: 0x992d22, timeout: 0xe67e22 };
 const cut = (t, n = 1000) => { t = String(t || ''); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
-const quote = (t) => cut(t, 1000).split('\n').map((l) => '> ' + (l || ' ')).join('\n');
+const quote = (t) => cut(cut(t, 1000).split('\n').map((l) => '> ' + (l || ' ')).join('\n'), 1020); // QUOTE_LIMIT: 줄마다 '> '가 붙어 필드 한도 1024를 넘으면 로그 전송이 실패함
 const ago = (ms) => {
   const d = Math.floor((Date.now() - ms) / 86400e3);
   if (d < 1) { const h = Math.floor((Date.now() - ms) / 3600e3); return h < 1 ? '방금' : `${h}시간 전`; }
