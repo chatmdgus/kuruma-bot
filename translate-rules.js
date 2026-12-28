@@ -89,6 +89,7 @@ const KO_ONLY = [
   [/(?<=^|\s)헐(?=\s|$|[ㅋ~!?.])/g, 'えっ'],  [/^야[\s,]+/g, 'ねえ、'], // YA_NEE: 문장 첫 "야 "를 DeepL이 ヤ로 음역함
 ];
 const JA_ONLY = [
+  [/(?<![ぁ-んァ-ヶー一-龠])(?:くるま|クルマ)(?=さん|ちゃん|くん|君|様|bot|Bot|BOT|ボット)/g, '쿠루마'], // KURUMA_NAME: くるまさん/クルマbot을 DeepL이 자동차 씨/자동차 봇으로 (2건)
   [/おはようございます|おはようございまーす/g, '좋은 아침이에요'],
   [/おはよう|おは(?![ぁ-ん])|おっは/g, '좋은 아침'],
   [/おやすみなさい/g, '안녕히 주무세요'], [/おやすみ|おやすー/g, '잘 자'],
@@ -448,6 +449,7 @@ function deJunk(out, text) {
   let o = out;
   if (!/[\u0900-\u0DFF]/.test(text)) o = o.replace(/[\u0900-\u0DFF]+/g, '');
   if (!/[\u0400-\u052F]/.test(text)) o = o.replace(/[\u0400-\u052F]+/g, '');
+  if (!/#/.test(text)) o = o.replace(/(?:#[+]?){2,}\s*$/, ''); // GPT_JUNK4: 끝에 #+#+#+#+
   if (!/[♀♂]/.test(text)) o = o.replace(/[♀♂]{2,}\s*$/, '');
   if (!/[A-Za-z]/.test(text)) o = o.replace(/(?<=[ぁ-んァ-ヶ一-龠ー가-힣])\s*(?!bot$|w+$)[a-z]{3,}$/, '');
   return o.trim() || out;
