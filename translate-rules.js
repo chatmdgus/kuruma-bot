@@ -24,7 +24,8 @@ const KO_ONLY = [
   [/(?<=^\s*(?:&lt;@!?\d+&gt;\s*)?)(?:뭐|머)야\s+(?=[가-힣])/g, 'なに、'], // MWOYA3: 문두 뭐야 ~를 DeepL이 何だよ로
   [/(?<=^\s*(?:&lt;@!?\d+&gt;\s*)?)아\s*(?:뭐|머)야(?=(?:[\s.~!?…ㅋ]|<x>[^<]*<\/x>)*$)/g, 'え、なに'], // MWOYA4: 아 뭐야를 DeepL이 あ、何だよ로
   [/(?<=^\s*(?:&lt;@!?\d+&gt;\s*)?)(?:네+[에～]*|넹|넵)(?=[\s.~!…]*$)/g, 'はい'], // NE_HAI: 단독 네/넹을 DeepL이 반말 うん으로
-  [/(?<![가-힣])마크(?=\s|$|서버|스킨|채널|[도는를은이가랑에하할해만좀][^가-힣]?|[!?.~…ㅋ])/g, 'マイクラ'], // MAIKURA: 마크(마인크래프트)를 DeepL이 Mark/マーク로 (덴마크·랜드마크는 앞 글자 확인으로 제외)
+  [/(?<![가-힣])철(?=좀 *있|은(?![가-힣]|.*(?:언제|들|없)))/g, '鉄'], // CHEOL: 마크 철(鉄)을 DeepL이 分別/チョル로 (2건)
+  [/(?<![가-힣])마크(?=\s|$|중(?!학|고)|사[셧셨]|샀|서버|스킨|채널|[도는를은이가랑에하할해만좀][^가-힣]?|[!?.~…ㅋ])/g, 'マイクラ'], // MAIKURA: 마크(마인크래프트)를 DeepL이 Mark/マーク로 (덴마크·랜드마크는 앞 글자 확인으로 제외)
   [/(?<![가-힣/])야생(?=\s*(?:중(?![가-힣])|갈|와보|와라|서버|상점|목표|월드|맵)|만?\s*(?:한|하|때려)|에(?:서|도|는)?(?![가-힣])|이나(?=\s)(?!\s*(?:다름|마찬))|[은는이을도]?(?=[\s.~!?…ㅋ]|$)(?!\s*(?:동물|포켓몬|몬스터|몹|짐승|버섯|늑대|고양이|곰|말|새|멧돼지)))/g, 'サバイバル'], // YASAENG: 마크 야생(서버)을 DeepL이 野原/ワイルド/『野生の人々』로 (4건)
   [/(?<![가-힣])[바빠]잉(?=[\s.~!ㅋㅎ]*$)/g, 'バイバイ'], // BAING: 바잉/빠잉을 DeepL이 バイイング/パイン으로 (2건)
   [/(?<![가-힣])사신(?=[은이을도]?(?:[\s.~!?]|$))(?!\s*(?:분|거|건|게|것|걸|적|지|줄|데|뒤|후|다음))/g, '死神'], // SASIN: 외형 사신(死神)을 DeepL이 使者로 (2건, "사신 분"은 제외)
@@ -195,6 +196,8 @@ function preKO(s) {
   s = s.replace(/(?<!오줌 *|똥 *|바지 *|[가-힣])지(?:릴 *듯|[렸렷]다)(?![가-힣])/g, (m) => (m.includes('듯') ? '대단할 것 같아' : '대단했다')); // JIRI2: 지릴듯/지렷다를 DeepL이 漏れそう/はっきりしている로 (2건)
   s = s.replace(/(?<![가-힣])(?:개|ㅈ|ㅈㄴ\s*)간지(네|남|난다|나네)/g, (_m, e) => '진짜 멋있' + ({ 네: '네', 남: '음', 난다: '다', 나네: '네' })[e]); // GANJI: 개간지네를 DeepL이 開拓地/カッコいい男로 (2건)
   s = s.replace(/(?<![가-힣])개커(?![가-힣])/g, '엄청 커').replace(/(?<![가-힣])개오바(?=임|야|다|네|지|$|[^가-힣])(?:임|야|다|네|지)?(?![가-힣])/g, '진짜 너무해'); // GAE_PRE: 개커/개오바를 DeepL이 ガッカー/ガオバ로 음역 (2건)
+  s = s.replace(/(?<![가-힣])감사용(?=[ ~.!?…]*$)/gm, '감사해요'); // GAMSAYONG: 감사용을 DeepL이 監査用으로 (2건)
+  s = s.replace(/(?<![가-힣])(?<!가챠(?:로|에서) *)나비를? *뽑/g, '가챠로 나비 뽑'); // NABI: 나비 뽑다(가챠)를 DeepL이 捕まえる/くじを引く로 (2건)
   s = s.replace(/미쳣/g, '미쳤'); // MICHYEOT: 미쳤 오타 미쳣을 DeepL이 ミチェジ로 음역 // KIYEO: 귀여운 오타 기여운/기여웡을 DeepL이 キユン/キ・ヨウォン으로 음역
   s = s.replace(/하실\s*분(?=(?:\s|[~～!.]|<x>[^<]*<\/x>)*$)/g, '하실 분 있나요?'); // RECRUIT_Q2: 끝이 "하실 분"이면 DeepL이 "~する人"로 끊김
   for (const [re, ja] of KO_ONLY) s = s.replace(re, () => X(ja));
@@ -414,6 +417,11 @@ const llmYen = () => llmState().usd * LLM.yen();
 
 const SLANG_GLOSS = [
   [/(?<![가-힣])존아(?![가-힣])/, '존아 = 좋은 아침 (good morning) → おはよう / 좋은 아침'],   // JONA2
+  [/(?<![가-힣/])야생(?! *(?:동물|포켓몬|몬스터|몹|짐승|버섯|늑대|고양이|곰|말|새|멧돼지))/, '야생 = Minecraft survival world (NOT 野生) → サバイバル'],   // GPT_YASAENG: 20건
+  [/(?<![가-힣])철(?:좀|은|이|을|로|도)?(?![가-힣])(?! *(?:좀 *)?(?:들|드|없))/, '철 = iron (Minecraft) → 鉄'],   // GPT_CHEOL
+  [/(?<![가-힣])철좀 *있/, '철 = iron (Minecraft) → 鉄'],
+  [/(?<![가-힣])마크(?:중(?!학|고)|사[셧셨]|샀|(?![가-힣]))/, '마크 = Minecraft → マイクラ'],   // GPT_MAIKURA
+  [/(?<![가-힣])나비 *(?:를 *)?뽑/, '나비 = butterfly (gacha prize) → 蝶'],   // GPT_NABI
   [/(?<![가-힣])조아(?![가-힣])/, '조아 = 좋아 (good/nice) → いいね'],
 ];
 function llmGlossary(text, target) {
@@ -458,6 +466,7 @@ async function llmTranslate(text, target) {
     '- Honorifics on names: 상/씨/님 ↔ さん, 짱 ↔ ちゃん, 쿤 ↔ くん.',
     toJA && pron ? `- The speaker refers to themself as 「${pron}」. Use 「${pron}」 for first person (not 僕/俺 unless that is it).` : '',
     '- Keep emojis, URLs, @mentions, <...> tags, game titles and English words as they are.',
+    /[.][/][^ ]/.test(text) ? '- Tokens starting with ./ are game commands (e.g. ./집, ./친구이동). Copy them exactly as written, never translate them, even into Hangul.' : '',   // GPT_CMD
     toJA ? '' : '- Write Korean in Hangul only. Never leave kanji/hanja (e.g. 奇妙한 ✗ → 이상한 ✓).',   // KO_NO_KANJI
     gloss.length ? '- Glossary (must use):\n' + gloss.map((g) => '  ' + g).join('\n') : '',
     toJA ? '- Do not add meaning the message does not have (e.g. そろそろ, もう, 今日は, reasons, softeners) and do not drop nuance: particles like 은/는 (contrast) and 도 matter (e.g. 집은 가야 해 → 家には帰らなきゃ, not そろそろ帰らなきゃ).' : '',   // NO_ADD_MEANING
@@ -496,7 +505,9 @@ async function llmTranslate(text, target) {
     // CTX_LEAK: 원문보다 줄이 늘었거나 터무니없이 길면 문맥까지 번역한 것 → DeepL로
     const lines = (x) => x.split('\n').filter((l) => l.trim()).length;
     if (lines(out) > lines(text) || out.replace(/\s+/g, '').length > Math.max(20, text.replace(/\s+/g, '').length * 4)) throw new Error('문맥까지 번역함');
-    if (toJA && /[가-힣]{2,}/.test(out.replace(/<[^>]+>/g, ''))) throw new Error('한국어가 남음');
+    const cmds = text.match(/[.][/][가-힣]+/g) || [];   // GPT_CMD: ./명령어를 번역하면 게임에서 못 쓰므로 원문 그대로 없으면 DeepL로 (18건)
+    if (toJA && cmds.some((c) => !out.includes(c))) throw new Error('명령어가 바뀜');
+    if (toJA && /[가-힣]{2,}/.test(out.replace(/<[^>]+>/g, '').replace(/[.][/][가-힣]+(?: (?:나가기|생성|경계|초대|수락|거절|목록)(?![가-힣]))?/g, ''))) throw new Error('한국어가 남음');
     if (!toJA && /[ぁ-ん]{2,}/.test(out)) throw new Error('일본어가 남음');
     if (!toJA && (out.replace(/<[^>]+>/g, '').match(/[一-龠々]+/g) || []).some((k) => !text.includes(k))) throw new Error('한자가 남음');   // KO_NO_KANJI: '奇妙한' 같은 한자 섞인 한국어 → DeepL
     st.calls++; st.wk.calls++;
