@@ -18,6 +18,14 @@ function upsertTerm(from, to, by) {
 }
 loadTerms();
 const KO_ONLY = [
+  [/(?<![가-힣])밸패/g, 'バランス調整'], // BALPAE: 밸런스 패치를 DeepL이 バフ/バール로 (2건)
+  [/(?<![가-힣])(?:바이)?바이[용욤](?![가-힣])/g, 'バイバイ'], // BAIYONG: 바이용/바이바이용을 DeepL이 バイヨン/バイバイ用으로 (2건)
+  [/(?<![가-힣])고인물(?![가-힣]{2})/g, '古参'], [/(?<![가-힣])고인 *사람들?/g, '古参の人'], // GOINMUL: 오래 한 사람을 DeepL이 停滞した水/亡くなった人으로 (2건)
+  [/(?<![가-힣])[시신]련의 *회당/g, '試練の間'], // SIRYEON: 마크 시련의 회당을 DeepL이 試練の会堂으로 (2건)
+  [/(?<![가-힣])보호(?= *[1-5](?![0-9])|랑 *내구)/g, 'ダメージ軽減'], [/(?<![가-힣])가시(?= *[1-3](?![0-9]))/g, 'トゲ'], // BOHO: 마크 인챈트 보호4/가시2를 DeepL이 防御/攻撃力으로 (3건)
+  [/(?<![가-힣/])친구 ?이동(?![가-힣])/g, '友達のところへ移動'], // CHINGU_IDONG: DeepL 友達の移動/友達と行こう (2건)
+  [/(?<=^\s*)님아\s*(?=[^\s])/gm, 'ねえ、'], [/(?<=^\s*)님아(?=\s*$)/gm, 'ねえ'], // NIMA: 부르는 말 님아를 DeepL이 君よ/君으로 (2건)
+  [/(?<=^\s*(?:(?:네|넵|그럼|조심히|안녕히|얼른|먼저)\s*)*)들어가세[요용여](?=[\s.~!～]*$)/g, 'お疲れ様でした'], // DEUREOGASEYO: 작별 인사 들어가세요를 DeepL이 どうぞお入りください로 (2건)
   [/(?<![가-힣])(?:우파루파|아홀로틀)/g, 'ウーパールーパー'], // AXOLOTL: DeepL ウパルーパ/アホロートル (2건)
   [/(?<![가-힣])영창(?=을? *(?:하|했|해|할|함|한|합))/g, '詠唱'], // YEONGCHANG: 영창하다(詠唱)를 DeepL이 懲罰室/懲罰房로 (2건, 군대 영창 가다는 제외)
   [/(?<=^\s*(?:&lt;@!?\d+&gt;\s*)?)(?:뭐|머)야(?=(?:[\s.~!?…ㅋ]|<x>[^<]*<\/x>)*$)/g, 'なに'], // MWOYA2: 앞 멘션은 escXml로 &lt;@..&gt;가 돼서 안 걸렸음 // MWOYA: 단독 뭐야/머야를 DeepL이 何だよ(시비조)로
@@ -36,7 +44,7 @@ const KO_ONLY = [
   [/(?<![가-힣])워든/g, 'ウォーデン'], // WARDEN: DeepL ワードン/ワーデン (3건)
   [/(?<![가-힣])광질/g, '採掘'], // GWANGJIL: 광질(마크 채굴)을 DeepL이 光質/光の民로 (2건)
   [/(?<![가-힣])마잘알/g, 'マイクラ通'], // MAJALAL: DeepL マジャラル (2건)
-  [/(?<=^\s*(?:(?:그럼|저는?|전|이만|먼저|이제|슬슬)\s*)*)들어가\s*(?:볼게요|볼께요|볼게용|보겠습니다)(?=[\s.~!～]*$)/g, 'お先に失礼します'], // DEUREOGA: 작별 인사 들어가볼게요를 DeepL이 中に入ってみます로 (3건)
+  [/(?<=^\s*(?:(?:그럼|저는?|전|이만|먼저|이제|슬슬|[여어][러려]분|다들|모두|오야스미)\s*)*)들어가\s*(?:볼게[요용여]|볼께요|보겠습니[다당])(?=[\s.~!～]*$)/g, 'お先に失礼します'], // DEUREOGA: 작별 인사 들어가볼게요를 DeepL이 中に入ってみます로 (3건)
   [/(?<![가-힣])구리\s*던전/g, '銅ダンジョン'], // GURI_DUNGEON: 마크 구리 던전을 DeepL이 グリー/クリダンジョン으로 (4건)
   [/(?<![가-힣])날탈/g, '飛行マウント'], // NALTAL: 날탈(나는 탈것)을 DeepL이 ナルタル로 (3건)
   [/(?<![가-힣])개밤티/g, 'めっちゃダサいやつ'], [/밤티/g, 'ダサいやつ'], // BAMTI: 밤티(못생김)를 DeepL이 バムティ/パジャマ로 (5건)
@@ -185,6 +193,13 @@ function preKO(s) {
   const keys = Object.keys(CHOSEONG).sort((a, b) => b.length - a.length);
   s = s.replace(new RegExp(`(^|[\\s!?.~～])(${keys.map(esc).join('|')})+(?=$|[\\s!?.~～<])`, 'g'),
     (m, pre, k) => pre + X(CHOSEONG[k]));
+  s = s.replace(/새해 *복 *(?:많이|마니) *받(으[세시십][가-힣]*|아[요용여]|자[요용여]|아|자)(?![가-힣])/g, (_m, e) => { // SAEBOK: 새해 인사를 DeepL이 1월에도 良いお年を로 (7건). 12월엔 よいお年を
+    const dec = new Date(Date.now() + 9 * 3600e3).getUTCMonth() === 11, polite = !/^[아자]$/.test(e);
+    return X((dec ? (polite ? 'よいお年をお迎えください' : 'よいお年を') : 'あけましておめでとう' + (polite ? 'ございます' : '')) + (/고$/.test(e) ? '。' : ''));
+  });
+  s = s.replace(/(?<![가-힣])좀따가? */g, '이따가 '); // JOMTTA: 좀따(좀 이따)를 DeepL이 もうすぐ/すぐ持ってきます로 (2건)
+  s = s.replace(/(?<![가-힣])개오반데(?![가-힣])/g, '진짜 말도 안 되는데'); // GAE_OBANDE: DeepL ガオバンデ (2건)
+  s = s.replace(/^\s*하실\s*분(?=[\s~～!.]*$)/g, () => X('やる人いますか？')); // HASILBUN: 단독 하실 분을 DeepL이 やってくれる人으로 (2건)
   s = s.replace(/할\s*사람(?=(?:\s|[~～!.]|<x>[^<]*<\/x>)*$)/g, '할 사람 있어?'); // RECRUIT_Q: 끝이 "할 사람"이면 DeepL이 相手로 번역함
   s = s.replace(/토꼈/g, '도망쳤').replace(/토낀/g, '도망친').replace(/토껴/g, '도망쳐'); // TOKKI: 토끼다(도망) 속어를 DeepL이 気づく/吐く로 오역
   s = s.replace(/기여(?=[운워웡움웠울])/g, '귀여').replace(/귀여웡/g, '귀여워');
@@ -219,7 +234,8 @@ function preKO(s) {
 }
 
 function preJA(s) {
-  s = s.replace(/[wｗ]{2,}/g, (m) => X('ㅋ'.repeat(Math.min(m.length + 1, 8))));
+  s = s.replace(/[.][/](?:友達の所へ|[ァ-ヶー一-龠]+)(?: (?:メニュー|出る|生成|招待|一覧)(?![ぁ-んァ-ヶー一-龠]))?(?: (?=[^ ]))?/g, (c) => X(c)); // CMD_KEEP_JA: ./ロビー 같은 게임 명령어를 DeepL이 ./로비로 번역 (12건)
+  s = s.replace(/(?<![A-Za-z0-9.:/])[wｗ]{2,}(?![A-Za-z0-9.])/g, (m) => X( /* URL_WWW: https://www. 의 www가 ㅋㅋㅋㅋ로 바뀌어 링크가 깨지던 것 */ 'ㅋ'.repeat(Math.min(m.length + 1, 8))));
   s = s.replace(/([ぁ-んァ-ヶ一-龠ー!！?？])[wｗ](?=$|\s)/g, '$1' + X('ㅋㅋ'));
   for (const [ko, jas] of namePairs)
     for (const ja of jas)
@@ -514,7 +530,7 @@ async function llmTranslate(text, target) {
       throw new Error(`OpenAI HTTP ${res.status} ${j.error?.message || ''}`.slice(0, 200));
     }
     let out = String(j.choices?.[0]?.message?.content || '').trim().replace(/^\[?message\]?\s*/i, '').replace(/^["「『](.*)["」』]$/s, '$1').trim();
-    out = out.replace(/】【/g, '').replace(/[\u0A80-\u0AFF]+/g, '').replace(/[\u{F0000}-\u{10FFFF}]/gu, '').replace(/\t[^\n]*$/, '').replace(/ *:?(?:BEGIN:|END:)?VEVENT *$/, '').trim();   // GPT_JUNK2: 끝 :VEVENT 쓰레기. GPT_JUNK: 끝에 】【·ેણ·사용자영역 문자·탭+잡음 붙는 문제
+    out = out.replace(/】【/g, '').replace(/[\u0A80-\u0AFF]+/g, '').replace(/[\u{40000}-\u{10FFFF}]/gu, '').replace(/\t[^\n]*$/, '').replace(/ *:?(?:BEGIN:|END:)?VEVENT *$/, '').trim();   // GPT_JUNK2: 끝 :VEVENT 쓰레기. GPT_JUNK: 끝에 】【·ેણ·사용자영역 문자·탭+잡음 붙는 문제
     out = deJunk(out, text);
     if (!out) throw new Error('빈 응답');
     // CTX_LEAK: 원문보다 줄이 늘었거나 터무니없이 길면 문맥까지 번역한 것 → DeepL로
@@ -588,6 +604,7 @@ async function translate(text, target, _deeplOnly) {
   target = String(target || '').toUpperCase().startsWith('JA') ? 'JA' : 'KO';
   let s = mapOutside(text, escXml);
   s = applyTerms(s);
+  if (target === 'JA') s = s.replace(/<[/]x>상(?=[이은는도가의랑을를]?(?![가-힣]))/g, 'さん</x>'); // TERM_SANG: 단어장 이름 + 상(햄찌상)이 賞으로 (2건)
   s = mapOutside(s, (p) => (target === 'JA' ? preKO(p) : preJA(p)));
   s = protectPlainNames(s, target).replace(/<\/x><x>/g, '');
   if (onlyProtected(s)) return unescXml(stripTags(s));
