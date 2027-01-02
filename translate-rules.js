@@ -18,6 +18,10 @@ function upsertTerm(from, to, by) {
 }
 loadTerms();
 const KO_ONLY = [
+  [/(?<![가-힣])용살자/g, '竜殺し'], // YONGSALJA: 칭호를 DeepL이 ドラゴンキラー/勇者로 (2건)
+  [/(?<![가-힣])강화(?=[\s.~!?]*$|도 *(?:있|하|해|필요|안|좀))/g, '強化'], // GANGHWA: DeepL 江華(島) (2건)
+  [/(?<=[0-9만천백]) *칸(?=이|은|을|도|씩|정도|까지|만|[^가-힣]|$)/g, 'マス'], // KAN: 1만칸의 칸이 한글로 남음 (2건)
+  [/(?<![가-힣])(?:개(?:쳐)?)?도랏맨/g, '頭おかしい'], [/(?<![가-힣])꺼드럭/g, 'イキり'], // DORATMAN, KKEODEUREOK: DeepL ドラットマン/クソ野郎, クドゥルク/ガタガタ (각 2건)
   [/(?<![가-힣])딸랑구/g, '娘'], // TTALLANG: 딸 애칭 딸랑구를 DeepL이 チャランゴ/チャラチャラ로 (2건)
   [/(?<![가-힣])밸패/g, 'バランス調整'], // BALPAE: 밸런스 패치를 DeepL이 バフ/バール로 (2건)
   [/(?<![가-힣])(?:바이)?바이[용욤](?![가-힣])/g, 'バイバイ'], // BAIYONG: 바이용/바이바이용을 DeepL이 バイヨン/バイバイ用으로 (2건)
@@ -198,6 +202,9 @@ function preKO(s) {
     const dec = new Date(Date.now() + 9 * 3600e3).getUTCMonth() === 11, polite = !/^[아자]$/.test(e);
     return X((dec ? (polite ? 'よいお年をお迎えください' : 'よいお年を') : 'あけましておめでとう' + (polite ? 'ございます' : '')) + (/고$/.test(e) ? '。' : ''));
   });
+  s = s.replace(/(?<![가-힣])발광석/g, '글로우스톤').replace(/(?<=글로우스톤[은을도]? *)캐(와야|오면|올)/g, '캐 $1'); // BALGWANG: 마크 발광석을 DeepL이 発光石로 (4건)
+  s = s.replace(/(?<![가-힣])([0-9]+)트(?=면|만에|째|[^가-힣]|$)(?! *(?:했|해|함))/g, (_m, n) => X(n + '回目')); // TEU: 1트(한 번 시도)를 DeepL이 1トラ/1回再生으로 (2건)
+  s = s.replace(/(?<![가-힣]|(?:서버|로비|맵|시스템|[가-힣]+[을를]) *)개편(하네|함|하다)(?=요?(?![가-힣]))/g, '엄청 편$1'); // GAEPYEON: 개편하네(엄청 편하네)를 DeepL이 改編/リニューアル로 (3건)
   s = s.replace(/(?<![가-힣])좀따가? */g, '이따가 '); // JOMTTA: 좀따(좀 이따)를 DeepL이 もうすぐ/すぐ持ってきます로 (2건)
   s = s.replace(/(?<![가-힣])개오반데(?![가-힣])/g, '진짜 말도 안 되는데'); // GAE_OBANDE: DeepL ガオバンデ (2건)
   s = s.replace(/^\s*하실\s*분(?=[\s~～!.]*$)/g, () => X('やる人いますか？')); // HASILBUN: 단독 하실 분을 DeepL이 やってくれる人으로 (2건)
@@ -448,6 +455,7 @@ const saveLlm = () => { try { fs.writeFileSync(LLM_FILE, JSON.stringify(llmUse))
 const llmYen = () => llmState().usd * LLM.yen();
 
 const SLANG_GLOSS = [
+  [/(?<![ㄱ-ㅎ])ㅎㅇ(?![ㄱ-ㅎ])/, 'ㅎㅇ = 하이 (hi, NOT laughter) → やほ / こんちは'],   // GPT_HI: 끝에 ふふ 붙음 (4건)
   [/(?<![가-힣])존아(?![가-힣])/, '존아 = 좋은 아침 (good morning) → おはよう / 좋은 아침'],   // JONA2
   [/(?<![가-힣/])야생(?! *(?:동물|포켓몬|몬스터|몹|짐승|버섯|늑대|고양이|곰|말|새|멧돼지))/, '야생 = Minecraft survival world (NOT 野生) → サバイバル'],   // GPT_YASAENG: 20건
   [/(?<![가-힣])철(?:좀|은|이|을|로|도)?(?![가-힣])(?! *(?:좀 *)?(?:들|드|없))/, '철 = iron (Minecraft) → 鉄'],   // GPT_CHEOL
@@ -468,8 +476,23 @@ function llmGlossary(text, target) {
 }
 
 // GPT_JUNK3: GPT 출력 끝에 원문에 없는 ♀♀♀, 칸나다/키릴 문자, 영단어 조각(verter, dog, too)이 붙는 문제
+// GPT_SPAM: 끝에 중국어 스팸(人片在线观看, 彩神争霸)이 붙음 (2건). 일본어에서 안 쓰는 한자(Shift_JIS에 없음)나 스팸 단어가 든 한자 덩어리를 뗌
+const JP_KANJI = (() => {
+  const d = new TextDecoder('shift_jis'), set = new Set();
+  for (let a = 0x81; a <= 0xfc; a++) if (a < 0xa0 || a >= 0xe0) for (let b = 0x40; b <= 0xfc; b++) for (const c of d.decode(Uint8Array.of(a, b))) set.add(c);
+  return set;
+})();
+const SPAM_RE = /争霸|彩神|时时彩|在线|观看/;
+function deSpam(out, text) {
+  const o = out.replace(/\s*[一-鿿]{2,}\s*$/, (m) => {
+    const k = m.trim();
+    return !text.includes(k) && (SPAM_RE.test(k) || [...k].some((c) => !JP_KANJI.has(c))) ? '' : m;
+  });
+  if (SPAM_RE.test(o) && !SPAM_RE.test(text)) throw new Error('스팸 문구가 섞임');
+  return o;
+}
 function deJunk(out, text) {
-  let o = out;
+  let o = deSpam(out, text);
   if (!/[\u0900-\u0DFF]/.test(text)) o = o.replace(/[\u0900-\u0DFF]+/g, '');
   if (!/[\u0400-\u052F]/.test(text)) o = o.replace(/[\u0400-\u052F]+/g, '');
   if (!/#/.test(text)) o = o.replace(/(?:#[+]?){2,}\s*$/, ''); // GPT_JUNK4: 끝에 #+#+#+#+
@@ -658,5 +681,5 @@ const llmShared = {   // LLM_SHARED: ask.js 가 번역과 같은 OpenAI 크레�
 };
 // VTR_CTX: 음성 통역이 직전 발화를 번역 문맥으로 넘김
 const setContext = (text, ctx) => { if (!ctx) return; contextFor.set(text, ctx); if (contextFor.size > 300) contextFor.delete(contextFor.keys().next().value); };
-module.exports = { attach, translate, setContext, TERM_PAIRS, llmShared, noCompare, postFix: (out, target, src) => (typeof applyPronoun === 'function' ? applyPronoun(out, target, src) : out) };
+module.exports = { deJunk, attach, translate, setContext, TERM_PAIRS, llmShared, noCompare, postFix: (out, target, src) => (typeof applyPronoun === 'function' ? applyPronoun(out, target, src) : out) };
 // WARNFIX: ready -> clientReady
